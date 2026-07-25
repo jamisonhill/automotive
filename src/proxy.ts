@@ -35,6 +35,9 @@ const PUBLIC_PATHS = new Set([
   "/api/v1/auth/password-reset/check",
   "/api/v1/auth/password-reset/confirm",
   "/api/v1/auth/verify-email/confirm",
+  // Cron-triggered sweep — authenticated by a shared secret in the handler,
+  // not a session, so it must bypass the session gate here.
+  "/api/internal/notifications/sweep",
 ]);
 
 export async function proxy(req: NextRequest) {

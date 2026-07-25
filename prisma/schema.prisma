@@ -61,6 +61,10 @@ model User {
 
   passwordResetTokens      PasswordResetToken[]
   emailVerificationTokens  EmailVerificationToken[]
+
+  devices                Device[]
+  notificationPreference NotificationPreference?
+  notificationLogs       NotificationLog[]
 }
 
 // -----------------------------------------------------------------------------
@@ -403,7 +407,88 @@ model Reminder {
   isActive       Boolean  @default(true)
   notes          String?
 
+  // --- notification config (nulls fall back to engine defaults) -------------
+  notifyEnabled Boolean @default(true)
+  leadMiles     Int? // per-reminder override of DUE_SOON_MILES (500)
+  leadDays      Int? // per-reminder override of DUE_SOON_DAYS (30)
+
+  // --- notification state (written only by the sweep worker) ----------------
+  lastNotifiedStatus String? // 'due_soon' | 'overdue' — what we last told the user
+  lastNotifiedAt     DateTime?
+  lastNotifiedDueKey String? // identity of the occurrence; see dedupe below
+  snoozedUntil       DateTime?
+  snoozedAtMiles     Int?
+
   @@index([vehicleId, isActive])
+  @@index([isActive, notifyEnabled]) // worker sweep
+}
+
+// -----------------------------------------------------------------------------
+// Device — push targets. One row per app install. Expo push tokens are
+// per-install and rotate, so always upsert on the token value and treat rows
+// as ephemeral. Populated by the mobile app (Phase 4); the sweep reads them.
+// -----------------------------------------------------------------------------
+model Device {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expoPushToken String   @unique
+  platform     String // 'ios' | 'android'
+  deviceName   String?
+  appVersion   String?
+  osVersion    String?
+  timezone     String    @default("America/New_York") // IANA; drives send time
+  lastSeenAt   DateTime  @default(now())
+  disabledAt   DateTime? // set when Expo reports DeviceNotRegistered
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, disabledAt])
+}
+
+// -----------------------------------------------------------------------------
+// NotificationPreference — one row per user. Separate table so the settings
+// screen is a single read and the hot User row stays small.
+// -----------------------------------------------------------------------------
+model NotificationPreference {
+  userId                 String   @id
+  user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushEnabled            Boolean  @default(true)
+  emailEnabled           Boolean  @default(true)
+  remindersEnabled       Boolean  @default(true)
+  odometerPromptsEnabled Boolean  @default(true)
+  digestMode             String   @default("daily") // 'immediate' | 'daily' | 'weekly' | 'off'
+  sendHourLocal          Int      @default(9) // 0-23, in the device timezone
+  quietHoursStart        Int? // minutes from local midnight
+  quietHoursEnd          Int?
+  updatedAt              DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// NotificationLog — delivery ledger AND the de-dup mechanism. The @@unique on
+// (userId, dedupeKey, channel) is what guarantees we never send the same
+// occurrence twice: the sweep inserts a log row first, and a unique-constraint
+// collision means "already sent, skip." Also the record for "I never got a
+// notification" debugging.
+// -----------------------------------------------------------------------------
+model NotificationLog {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vehicleId    String?
+  reminderId   String?
+  kind         String // 'reminder_due' | 'reminder_overdue' | 'odometer_stale' | 'invite' | 'billing'
+  dedupeKey    String
+  channel      String // 'push' | 'email'
+  title        String
+  body         String
+  deepLink     String?
+  sentAt       DateTime  @default(now())
+  expoTicketId String?
+  deliveredAt  DateTime?
+  errorCode    String?
+
+  @@unique([userId, dedupeKey, channel])
+  @@index([userId, sentAt])
 }
 
 // -----------------------------------------------------------------------------
