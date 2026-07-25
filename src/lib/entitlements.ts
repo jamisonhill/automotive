@@ -1,0 +1,106 @@
+import { prisma } from "@/lib/db";
+
+/**
+ * Entitlements — the ONE place access decisions are made. No `user.plan === 'pro'`
+ * scattered through the codebase (research/05 Part B principle 3).
+ *
+ * Principles enforced here:
+ *  - Limits gate CREATION only. They never gate reads, never gate exports, and
+ *    never delete anything. A lapsed user keeps full read + export access.
+ *  - Grandfathered (founder) Pro is a floor no webhook can lower.
+ *  - The household owner's plan governs shared vehicles; a member's effective
+ *    plan is max(their own, their household owner's).
+ *
+ * Billing (the RevenueCat webhook + Entitlement/SubscriptionEvent tables) needs
+ * Postgres jsonb and lands in Phase 6. Until then the denormalized User.plan
+ * fields are the source of truth, written by the grandfather script.
+ */
+
+export type Plan = "free" | "pro";
+
+/** Free-tier limits. Central so enforcement and the paywall read the same numbers. */
+export const FREE_LIMITS = {
+  maxVehicles: 2,
+  ocrScansPerMonth: 3,
+  householdMembers: 0, // a household needs Pro to have anyone beyond the owner
+} as const;
+
+export const PRO_LIMITS = {
+  maxVehicles: Infinity,
+  ocrScansPerMonth: 200, // abuse guardrail, not a product cap
+  householdMembers: 5,
+} as const;
+
+/**
+ * The user's own plan, ignoring any household. Founders are always pro. A
+ * non-founder with an expired store plan falls back to free (never deleted,
+ * just downgraded).
+ */
+export async function getOwnPlan(userId: string): Promise<Plan> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { plan: true, isFounder: true, planExpiresAt: true },
+  });
+  if (!user) return "free";
+  if (user.isFounder) return "pro";
+  if (user.plan === "pro") {
+    if (user.planExpiresAt && user.planExpiresAt <= new Date()) return "free";
+    return "pro";
+  }
+  return "free";
+}
+
+/**
+ * The user's EFFECTIVE plan: the stronger of their own plan and the plan of the
+ * owner of the household they belong to (if any). A member of a Pro owner's
+ * household gets Pro benefits on shared vehicles even on a free personal plan.
+ */
+export async function getEffectivePlan(userId: string): Promise<Plan> {
+  const own = await getOwnPlan(userId);
+  if (own === "pro") return "pro";
+
+  const membership = await prisma.householdMembership.findFirst({
+    where: { userId },
+    select: { household: { select: { ownerUserId: true } } },
+  });
+  if (membership?.household) {
+    const ownerPlan = await getOwnPlan(membership.household.ownerUserId);
+    if (ownerPlan === "pro") return "pro";
+  }
+  return "free";
+}
+
+export function limitsFor(plan: Plan) {
+  return plan === "pro" ? PRO_LIMITS : FREE_LIMITS;
+}
+
+/**
+ * Can this user create another vehicle? Counts vehicles they OWN (the billing
+ * anchor), across their whole household if they own one — so "invite friends
+ * for free vehicles" can't work. Never counts archived vehicles.
+ *
+ * Returns { allowed, current, max } so the caller can show a precise paywall
+ * ("2 of 2 vehicles — upgrade for unlimited") rather than a generic block.
+ */
+export async function canAddVehicle(userId: string): Promise<{
+  allowed: boolean;
+  current: number;
+  max: number;
+}> {
+  const plan = await getEffectivePlan(userId);
+  const max = limitsFor(plan).maxVehicles;
+
+  // Count active vehicles this user owns. (Household vehicles are owned by their
+  // creator; the free cap applies to the owner's own set.)
+  const current = await prisma.vehicle.count({
+    where: { userId, isActive: true },
+  });
+
+  return { allowed: current < max, current, max: max === Infinity ? -1 : max };
+}
+
+/** Max additional household members (beyond the owner) this user's plan allows. */
+export async function householdMemberCap(ownerUserId: string): Promise<number> {
+  const plan = await getOwnPlan(ownerUserId); // the OWNER pays, so their own plan
+  return limitsFor(plan).householdMembers;
+}

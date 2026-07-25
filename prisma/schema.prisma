@@ -54,6 +54,19 @@ model User {
   // sign in immediately. Never true for a real signup.
   isReviewAccount Boolean   @default(false)
 
+  // --- Entitlements (Part B, non-billing) -----------------------------------
+  // Denormalized access cache. The authoritative billing source (the store,
+  // reconciled through the Entitlement table) needs Postgres jsonb and lands in
+  // Phase 6; until then these fields ARE the source of truth, written by the
+  // grandfather script and (later) the RevenueCat webhook.
+  plan          String    @default("free") // 'free' | 'pro'
+  planSource    String    @default("none") // 'none' | 'grandfathered' | 'store' | 'manual'
+  planExpiresAt DateTime? // null = never expires
+  // Grandfathered founders: permanent Pro that no webhook can lower.
+  isFounder     Boolean   @default(false)
+  // Opaque id sent to RevenueCat as app_user_id (rotatable; not the email/PK).
+  revenueCatId  String?   @unique
+
   // 9d: each user owns a private garage of vehicles. Cascade delete so
   // closing an account drops everything (we never offer this UI today,
   // but the relation should reflect ownership semantics).

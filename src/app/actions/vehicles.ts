@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
 import { requireVehicleAccess } from "@/lib/access";
+import { canAddVehicle } from "@/lib/entitlements";
 import { savePhotoUpload } from "@/lib/photos";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { requireUserId } from "@/lib/session";
@@ -36,6 +37,15 @@ import {
 // -----------------------------------------------------------------------------
 export async function createVehicle(formData: FormData) {
   const userId = await requireUserId();
+
+  // Enforce the free-tier vehicle cap server-side (never trust the client to
+  // hide the button). This gates CREATION only — existing vehicles are never
+  // touched. On the limit, send the user to the paywall with context.
+  const gate = await canAddVehicle(userId);
+  if (!gate.allowed) {
+    redirect(`/?upgrade=vehicles&have=${gate.current}&max=${gate.max}`);
+  }
+
   const parsed = vehicleSchema.parse(formDataToObject(formData));
 
   // Photo is a File entry — handle separately from the zod-validated payload.
