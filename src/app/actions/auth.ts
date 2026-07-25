@@ -5,6 +5,8 @@ import bcrypt from "bcryptjs";
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { sendVerificationEmail } from "@/lib/auth/email-verification";
+import { requestPasswordReset } from "@/lib/auth/password-reset";
 import {
   clearSessionCookie,
   setSessionCookie,
@@ -12,6 +14,7 @@ import {
 import {
   formDataToObject,
   loginSchema,
+  requestPasswordResetSchema,
   signupSchema,
 } from "@/lib/validators";
 
@@ -59,12 +62,14 @@ export async function signUp(formData: FormData) {
   const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
 
   let userId: string;
+  let epoch: number;
   try {
     const user = await prisma.user.create({
       data: { email, passwordHash },
-      select: { id: true },
+      select: { id: true, sessionEpoch: true },
     });
     userId = user.id;
+    epoch = user.sessionEpoch;
   } catch (err) {
     // P2002 = unique constraint violation. The User.email index is the
     // only unique field on this model, so any P2002 here is a dup email.
@@ -81,8 +86,40 @@ export async function signUp(formData: FormData) {
     throw err;
   }
 
-  await setSessionCookie(userId);
+  // Send the verification email, but never block signup on it — a delivery
+  // hiccup must not fail account creation. Unverified accounts are fully
+  // usable (see email-verification.ts on why: App Review must be able to sign
+  // in immediately).
+  try {
+    await sendVerificationEmail(userId);
+  } catch (err) {
+    console.error("[signUp] verification email failed:", err);
+  }
+
+  await setSessionCookie(userId, epoch);
   redirect("/");
+}
+
+// -----------------------------------------------------------------------------
+// requestPasswordResetAction — web "Forgot password?" form entry.
+// Mirrors the mobile POST /api/v1/auth/password-reset/request: always redirects
+// to the same confirmation regardless of whether the account exists.
+// -----------------------------------------------------------------------------
+export async function requestPasswordResetAction(formData: FormData) {
+  const parsed = requestPasswordResetSchema.safeParse(
+    formDataToObject(formData),
+  );
+  // Even on invalid input we show the generic confirmation — no enumeration,
+  // no field-level "that's not an email" that differs from the success path.
+  const done = "/login?reset=requested";
+  if (!parsed.success) redirect(done);
+
+  try {
+    await requestPasswordReset(parsed.data.email);
+  } catch (err) {
+    console.error("[requestPasswordResetAction] failed:", err);
+  }
+  redirect(done);
 }
 
 // -----------------------------------------------------------------------------
@@ -103,7 +140,7 @@ export async function signIn(formData: FormData) {
 
   const user = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, passwordHash: true },
+    select: { id: true, passwordHash: true, sessionEpoch: true },
   });
 
   // Hash a dummy value when the user doesn't exist to keep response time
@@ -120,7 +157,7 @@ export async function signIn(formData: FormData) {
     redirect(`/login?error=${GENERIC}`);
   }
 
-  await setSessionCookie(user.id);
+  await setSessionCookie(user.id, user.sessionEpoch);
   redirect("/");
 }
 

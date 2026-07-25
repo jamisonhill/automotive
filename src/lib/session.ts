@@ -28,8 +28,11 @@ export {
  * Issue a session cookie on the current response. Called by signUp + signIn
  * server actions after they've verified credentials.
  */
-export async function setSessionCookie(userId: string): Promise<void> {
-  const token = await signSession(userId);
+export async function setSessionCookie(
+  userId: string,
+  epoch: number
+): Promise<void> {
+  const token = await signSession(userId, epoch);
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
@@ -77,12 +80,20 @@ export const getSession = cache(async () => {
       id: true,
       email: true,
       createdAt: true,
+      sessionEpoch: true,
+      emailVerifiedAt: true,
       // never return passwordHash — keeps it from accidentally leaking
       // into a server component prop and over the wire.
     },
   });
 
   if (!user) return null;
+
+  // Revocation check. A token minted at an older epoch than the user's current
+  // one has been invalidated (password change, sign-out-everywhere). Reject it.
+  // Old tokens with no epoch claim verified as epoch 0, matching the default,
+  // so this doesn't log anyone out on rollout.
+  if (user.sessionEpoch !== verified.epoch) return null;
   return { userId: user.id, user };
 });
 

@@ -29,11 +29,19 @@ function getSecretKey(): Uint8Array {
 }
 
 /**
- * Sign a session token for the given userId.
+ * Sign a session token for the given userId at a given session epoch.
  * Used by login + signup server actions.
+ *
+ * The `ep` (epoch) claim is what makes revocation work: getSession() compares
+ * it to the User's current sessionEpoch and rejects a mismatch. Bumping the
+ * user's epoch (on password change / sign-out-everywhere) invalidates every
+ * previously-signed token at once, without a session table.
  */
-export async function signSession(userId: string): Promise<string> {
-  return new SignJWT({ sub: userId })
+export async function signSession(
+  userId: string,
+  epoch: number
+): Promise<string> {
+  return new SignJWT({ sub: userId, ep: epoch })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_MAX_AGE_SECONDS}s`)
@@ -41,19 +49,25 @@ export async function signSession(userId: string): Promise<string> {
 }
 
 /**
- * Verify a session token. Returns the userId on success, null on any
+ * Verify a session token. Returns the userId and epoch on success, null on any
  * failure (expired, bad signature, malformed). Never throws.
+ *
+ * Tokens minted before the epoch claim existed have no `ep`; we return 0 for
+ * them, which matches the User.sessionEpoch default so existing sessions stay
+ * valid across the rollout. The epoch is NOT trusted here for revocation — the
+ * edge can't reach the DB — it's compared against the User row in getSession().
  */
 export async function verifySession(
   token: string
-): Promise<{ userId: string } | null> {
+): Promise<{ userId: string; epoch: number } | null> {
   try {
     const { payload } = await jwtVerify(token, getSecretKey(), {
       algorithms: ["HS256"],
     });
     const userId = typeof payload.sub === "string" ? payload.sub : null;
     if (!userId) return null;
-    return { userId };
+    const epoch = typeof payload.ep === "number" ? payload.ep : 0;
+    return { userId, epoch };
   } catch {
     return null;
   }

@@ -34,10 +34,76 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  // --- Session revocation ---------------------------------------------------
+  // Bumped on password change, "sign out everywhere", and account deletion.
+  // Every issued session embeds the epoch it was minted with; getSession()
+  // compares and rejects a mismatch. Sessions minted before this field
+  // existed carry no epoch claim, which we treat as 0 — matching the default,
+  // so nobody is logged out during rollout. Cheaper and more reliable than a
+  // Session table, and it works for the stateless web JWT already in prod.
+  sessionEpoch         Int       @default(0)
+  lastPasswordChangeAt DateTime?
+
+  // --- Email verification ---------------------------------------------------
+  // null = unverified. Receiving mail at an address proves control, so a
+  // successful password reset also sets this (see auth flow).
+  emailVerifiedAt DateTime?
+  // Set during an email-change flow; promoted to `email` once verified.
+  pendingEmail    String?
+  // App Review demo accounts skip the "please verify" gate so a reviewer can
+  // sign in immediately. Never true for a real signup.
+  isReviewAccount Boolean   @default(false)
+
   // 9d: each user owns a private garage of vehicles. Cascade delete so
   // closing an account drops everything (we never offer this UI today,
   // but the relation should reflect ownership semantics).
   vehicles     Vehicle[]
+
+  passwordResetTokens      PasswordResetToken[]
+  emailVerificationTokens  EmailVerificationToken[]
+}
+
+// -----------------------------------------------------------------------------
+// PasswordResetToken — opaque, single-use, expiring reset tokens.
+//
+// The raw token is NEVER stored. We keep sha256(raw). The token is 256 bits of
+// CSPRNG output, so a fast hash is correct here: there is no dictionary to
+// attack (unlike a password), and we need an indexed equality lookup.
+// -----------------------------------------------------------------------------
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // hex sha256 of the raw token
+  expiresAt DateTime
+  usedAt    DateTime? // single-use enforcement
+  requestIp String? // abuse forensics; truncate IPv6 to /64 before storing
+  requestUa String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([expiresAt]) // for the reaper job
+}
+
+// -----------------------------------------------------------------------------
+// EmailVerificationToken — same shape/rules as password reset. Separate table
+// so the two flows can't collide and each can be reaped independently.
+// -----------------------------------------------------------------------------
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The address being verified — usually the user's email, but during an
+  // email-change flow it's the pending address. Bind the token to it so a
+  // stale token can't verify a newer address.
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
 }
 
 // -----------------------------------------------------------------------------

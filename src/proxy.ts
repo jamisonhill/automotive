@@ -22,7 +22,20 @@ import { SESSION_COOKIE_NAME, verifySession } from "@/lib/session-edge";
 // Paths that render their own unauthenticated UI. These must be reachable
 // without a session so users can sign up / log in. Anything outside this
 // list demands a valid session cookie.
-const PUBLIC_PATHS = new Set(["/login", "/signup"]);
+const PUBLIC_PATHS = new Set([
+  "/login",
+  "/signup",
+  // Web reset/verify landing pages — reachable without a session.
+  "/reset",
+  "/verify-email",
+  // Unauthenticated auth API (mobile + web). Listed individually on purpose:
+  // NOT a blanket /api/v1/auth/* allowlist, because verify-email/resend needs
+  // a valid session and must stay gated so the proxy sets a trusted x-user-id.
+  "/api/v1/auth/password-reset/request",
+  "/api/v1/auth/password-reset/check",
+  "/api/v1/auth/password-reset/confirm",
+  "/api/v1/auth/verify-email/confirm",
+]);
 
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;

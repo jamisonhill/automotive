@@ -544,6 +544,36 @@ export const loginSchema = z.object({
 
 export type LoginInput = z.infer<typeof loginSchema>;
 
+// -----------------------------------------------------------------------------
+// Password reset + email verification schemas.
+// Reuse emailField/passwordField so the reset flow enforces exactly the same
+// rules as signup — one definition, no drift.
+// -----------------------------------------------------------------------------
+export { emailField, passwordField };
+
+export const requestPasswordResetSchema = z.object({
+  email: emailField,
+});
+export type RequestPasswordResetInput = z.infer<
+  typeof requestPasswordResetSchema
+>;
+
+export const confirmPasswordResetSchema = z.object({
+  // Opaque raw token from the email; validated server-side against its hash.
+  token: z.string().min(1, "Missing reset token"),
+  password: passwordField,
+});
+export type ConfirmPasswordResetInput = z.infer<
+  typeof confirmPasswordResetSchema
+>;
+
+export const confirmEmailVerificationSchema = z.object({
+  token: z.string().min(1, "Missing verification token"),
+});
+export type ConfirmEmailVerificationInput = z.infer<
+  typeof confirmEmailVerificationSchema
+>;
+
 // Suppress unused-export warnings for helpers — they exist so future schemas
 // can grab them without redefining the same coerce-with-blank pattern.
 export { optInt, optFloat };
