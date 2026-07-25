@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { accessibleVehicleWhere } from "@/lib/access";
 import { toCsv, type CsvColumn } from "@/lib/csv";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
@@ -69,7 +70,8 @@ export async function GET(
   // Confirm the vehicle exists and is active. We need the identifying
   // fields anyway for the filename slug.
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id: vehicleId, userId, isActive: true },
+    // Export is allowed for any access path — never hold data hostage.
+    where: { id: vehicleId, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) {

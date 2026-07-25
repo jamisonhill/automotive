@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { receiptDir } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { isSafeReceiptFilename } from "@/lib/receipts";
+import { accessibleVehicleWhere } from "@/lib/access";
 import { requireUserId } from "@/lib/session";
 
 /*
@@ -40,7 +41,7 @@ export async function GET(
   // Ownership gate. Walk the relation: ServiceEntry → Vehicle → userId.
   const userId = await requireUserId();
   const owner = await prisma.serviceEntry.findFirst({
-    where: { receiptPath: file, vehicle: { userId } },
+    where: { receiptPath: file, vehicle: accessibleVehicleWhere(userId) },
     select: { id: true },
   });
   if (!owner) {

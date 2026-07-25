@@ -1,6 +1,5 @@
-import { notFound } from "next/navigation";
-
 import { prisma } from "@/lib/db";
+import { accessibleVehicleWhere, requireVehicleAccess } from "@/lib/access";
 import { computeReminderStatus } from "@/lib/reminders";
 import { requireUserId } from "@/lib/session";
 import { computeWarrantyStatus } from "@/lib/warranties";
@@ -24,7 +23,10 @@ import { computeWarrantyStatus } from "@/lib/warranties";
 export async function listActiveVehicles() {
   const userId = await requireUserId();
   return prisma.vehicle.findMany({
-    where: { userId, isActive: true },
+    // Owned + household + directly-shared. Distinct by id so a vehicle reachable
+    // by two paths (owner AND shared) isn't listed twice.
+    where: accessibleVehicleWhere(userId),
+    distinct: ["id"],
     orderBy: [{ createdAt: "asc" }],
     include: {
       odometerReadings: {
@@ -45,11 +47,16 @@ export async function listActiveVehicles() {
  * a given vehicleId exists for some other user.
  */
 export async function requireVehicleOwnership(vehicleId: string) {
-  const userId = await requireUserId();
-  const vehicle = await prisma.vehicle.findFirst({
-    where: { id: vehicleId, userId, isActive: true },
-  });
-  if (!vehicle) notFound();
+  // Compatibility shim over the new access resolver. Defaults to 'member' —
+  // the level needed to write — so every existing mutating call site keeps
+  // working AND gains household/member access, while a stranger still 404s.
+  // Owner-only actions (edit vehicle details, archive) call requireVehicleAccess
+  // with 'owner' directly rather than going through this shim.
+  //
+  // Behavior-preserving today: with no households/shares, 'member' resolves to
+  // exactly the owner (see accessibleVehicleWhere). Returns the bare Vehicle so
+  // the shim is a drop-in for the old return type.
+  const { vehicle } = await requireVehicleAccess(vehicleId, "member");
   return vehicle;
 }
 
@@ -63,7 +70,8 @@ export async function requireVehicleOwnership(vehicleId: string) {
 export async function getVehicle(id: string) {
   const userId = await requireUserId();
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    // Viewer-level read: any access path can see the detail page.
+    where: { id, ...accessibleVehicleWhere(userId) },
     include: {
       baseline: true,
       odometerReadings: {

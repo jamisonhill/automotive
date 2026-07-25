@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { requireVehicleAccess } from "@/lib/access";
 import { savePhotoUpload } from "@/lib/photos";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { requireUserId } from "@/lib/session";
@@ -74,7 +75,7 @@ export async function createVehicle(formData: FormData) {
 export async function updateVehicle(id: string, formData: FormData) {
   // Reject the write before touching the form payload if the caller doesn't
   // own this vehicle. Throws 404 — never leaks cross-user existence.
-  await requireVehicleOwnership(id);
+  await requireVehicleAccess(id, "owner"); // owner-only: edit vehicle details
 
   const parsed = vehicleSchema.parse(formDataToObject(formData));
 
@@ -102,7 +103,7 @@ export async function updateVehicle(id: string, formData: FormData) {
 // Archive vehicle (soft-delete: keep history, hide from main list)
 // -----------------------------------------------------------------------------
 export async function archiveVehicle(id: string) {
-  await requireVehicleOwnership(id);
+  await requireVehicleAccess(id, "owner"); // owner-only: archive
   await prisma.vehicle.update({
     where: { id },
     data: { isActive: false },

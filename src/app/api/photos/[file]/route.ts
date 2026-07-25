@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { photoDir } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { isSafePhotoFilename } from "@/lib/photos";
+import { accessibleVehicleWhere } from "@/lib/access";
 import { requireUserId } from "@/lib/session";
 
 /*
@@ -43,7 +44,8 @@ export async function GET(
   // this file. Otherwise return 404 so we never leak that the file exists.
   const userId = await requireUserId();
   const owner = await prisma.vehicle.findFirst({
-    where: { photoPath: file, userId },
+    // Any access path (owner / household / share) can view the photo.
+    where: { photoPath: file, ...accessibleVehicleWhere(userId) },
     select: { id: true },
   });
   if (!owner) {

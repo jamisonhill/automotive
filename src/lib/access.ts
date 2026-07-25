@@ -25,6 +25,28 @@ export type VehicleRole = "owner" | "member" | "viewer";
 
 const RANK: Record<VehicleRole, number> = { viewer: 1, member: 2, owner: 3 };
 
+/**
+ * A Prisma `where` fragment matching every vehicle the actor can reach by any
+ * path — owner, household member, or direct share. Use it in read queries
+ * (list/detail) so shared vehicles appear alongside owned ones.
+ *
+ * Safety property: for a vehicle with no household and no shares, the only
+ * branch that can match is `userId: actorId`. So before any household exists —
+ * i.e. everywhere in production today — this resolves to exactly the same set
+ * as `{ userId: actorId }`. The cutover is behavior-preserving until sharing is
+ * actually used, then it just starts including shared vehicles.
+ */
+export function accessibleVehicleWhere(actorId: string) {
+  return {
+    isActive: true,
+    OR: [
+      { userId: actorId },
+      { household: { memberships: { some: { userId: actorId } } } },
+      { shares: { some: { userId: actorId } } },
+    ],
+  };
+}
+
 export function roleAtLeast(role: VehicleRole, min: VehicleRole): boolean {
   return RANK[role] >= RANK[min];
 }
