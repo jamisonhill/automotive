@@ -65,6 +65,14 @@ model User {
   devices                Device[]
   notificationPreference NotificationPreference?
   notificationLogs       NotificationLog[]
+
+  // --- Sharing (A.4/A.5) ----------------------------------------------------
+  // Shown to other household members instead of the raw email.
+  displayName     String?
+  ownedHouseholds Household[]           @relation("HouseholdOwner")
+  memberships     HouseholdMembership[]
+  vehicleShares   VehicleShare[]
+  sentInvites     Invite[]              @relation("InviteCreator")
 }
 
 // -----------------------------------------------------------------------------
@@ -140,6 +148,17 @@ model Vehicle {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  // --- Sharing (A.4) --------------------------------------------------------
+  // userId above is UNCHANGED — it remains the creator/owner and billing
+  // anchor. householdId is the shared-access path: null = private to `user`;
+  // set = every member of that household gets access at their membership role.
+  // SetNull (not Cascade) so deleting a household never deletes vehicles — it
+  // just un-shares them back to their owner.
+  householdId String?
+  household   Household? @relation(fields: [householdId], references: [id], onDelete: SetNull)
+  shares      VehicleShare[]
+  invites     Invite[]
+
   baseline         Baseline?
   odometerReadings OdometerReading[]
   fuelEntries      FuelEntry[]
@@ -148,6 +167,10 @@ model Vehicle {
   tireSets         TireSet[]
   reminders        Reminder[]
   issues           Issue[]
+  photos           Photo[]
+
+  @@index([householdId, isActive])
+  @@index([userId, isActive]) // listActiveVehicles once the OR-resolver lands
 }
 
 // -----------------------------------------------------------------------------
@@ -511,4 +534,119 @@ model Issue {
   notes                  String?
 
   @@index([vehicleId, status])
+}
+
+// -----------------------------------------------------------------------------
+// Sharing (A.4/A.5)
+//
+// A Household is a billing + sharing container. Deliberately not "family":
+// roommates and "my dad helps with the truck" are both real. VehicleShare is
+// the per-vehicle escape hatch (share one car without pulling someone into
+// your billing group). Both feed one access resolver (src/lib/access.ts).
+// -----------------------------------------------------------------------------
+model Household {
+  id          String   @id @default(cuid())
+  name        String // "The Hills"
+  ownerUserId String // the payer and final authority
+  owner       User     @relation("HouseholdOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  memberships HouseholdMembership[]
+  vehicles    Vehicle[]
+  invites     Invite[]
+
+  @@index([ownerUserId])
+}
+
+model HouseholdMembership {
+  id              String    @id @default(cuid())
+  householdId     String
+  household       Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            String // 'owner' | 'member' | 'viewer'
+  invitedByUserId String?
+  joinedAt        DateTime  @default(now())
+
+  @@unique([householdId, userId]) // one membership per person per household
+  // NOTE: "a user belongs to at most one household" is also enforced by a raw
+  // partial unique index on (userId) added in the migration — Prisma can't
+  // express a second single-column unique alongside the composite above.
+  @@index([userId])
+}
+
+model VehicleShare {
+  id              String   @id @default(cuid())
+  vehicleId       String
+  vehicle         Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            String // 'member' | 'viewer' (never 'owner')
+  createdByUserId String
+  createdAt       DateTime @default(now())
+
+  @@unique([vehicleId, userId])
+  @@index([userId])
+}
+
+// -----------------------------------------------------------------------------
+// Invite (A.5) — signed, expiring, single-use-ish (capped uses) links that
+// bring someone into a household or share a single vehicle. The raw token is
+// never stored; only sha256(token). Universal links open the app if installed.
+// -----------------------------------------------------------------------------
+model Invite {
+  id            String    @id @default(cuid())
+  tokenHash     String    @unique // hex sha256 of the raw invite token
+  kind          String // 'household' | 'vehicle'
+  role          String // 'member' | 'viewer'
+  householdId   String?
+  household     Household? @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  vehicleId     String?
+  vehicle       Vehicle?   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  createdByUserId String
+  createdBy     User      @relation("InviteCreator", fields: [createdByUserId], references: [id], onDelete: Cascade)
+  email         String? // optional: pin the invite to one address
+  maxUses       Int       @default(1)
+  useCount      Int       @default(0)
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([householdId])
+  @@index([vehicleId])
+  @@index([expiresAt])
+}
+
+// -----------------------------------------------------------------------------
+// Photo (A.6) — generalized attachment. Replaces the single Vehicle.photoPath /
+// FuelEntry.receiptPath / ServiceEntry.receiptPath strings with one model that
+// attaches to any entity via (entityType, entityId), supports ordering,
+// captions, thumbnails, and a before/after slot for service work.
+// -----------------------------------------------------------------------------
+model Photo {
+  id              String   @id @default(cuid())
+  // Which record this hangs off. Loose polymorphic link (not a hard FK) because
+  // it attaches to many tables: 'vehicle' | 'fuel' | 'service' | 'issue' | 'baseline'.
+  entityType      String
+  entityId        String
+  // The vehicle this ultimately belongs to — denormalized so access checks and
+  // "all photos for this car" queries don't need a per-type join.
+  vehicleId       String
+  vehicle         Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  storageKey      String // object-storage key (R2 after Phase 7); path on NAS today
+  thumbKey        String?
+  contentType     String?
+  byteSize        Int?
+  width           Int?
+  height          Int?
+  caption         String?
+  // For service before/after pairs. null for everything else.
+  slot            String? // 'before' | 'after' | null
+  sortOrder       Int      @default(0)
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@index([vehicleId, createdAt])
+  @@index([entityType, entityId, sortOrder])
 }
