@@ -329,6 +329,26 @@ model OcrUsage {
 }
 
 // -----------------------------------------------------------------------------
+// WebhookEvent (Phase 5) — idempotency ledger for RevenueCat webhooks. Retries
+// reuse the provider event id; a unique-constraint collision means "already
+// processed." This is the Postgres-free stand-in: the FULL SubscriptionEvent
+// design (raw jsonb payload for forensics + reconciliation) needs Postgres and
+// lands in Phase 6 (research/05 B.2). We store only what SQLite handles.
+// -----------------------------------------------------------------------------
+model WebhookEvent {
+  id              String    @id @default(cuid())
+  provider        String    @default("revenuecat")
+  providerEventId String    @unique
+  type            String
+  appUserId       String
+  processedAt     DateTime?
+  processingError String?
+  receivedAt      DateTime  @default(now())
+
+  @@index([appUserId, receivedAt])
+}
+
+// -----------------------------------------------------------------------------
 // ServiceEntry — unified table for everything done to the car.
 // `category` distinguishes routine maintenance from major repairs from
 // inspections from modifications. Repairs use the warranty/part fields;

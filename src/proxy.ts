@@ -39,6 +39,8 @@ const PUBLIC_PATHS = new Set([
   // Cron-triggered sweep — authenticated by a shared secret in the handler,
   // not a session, so it must bypass the session gate here.
   "/api/internal/notifications/sweep",
+  // RevenueCat webhook — server-to-server, shared-secret auth in the handler.
+  "/api/webhooks/revenuecat",
 ]);
 
 export async function proxy(req: NextRequest) {
