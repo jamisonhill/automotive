@@ -1,6 +1,9 @@
+import { z } from "zod";
+
 import { accessibleVehicleWhere } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
+import { canAddVehicle } from "@/lib/entitlements";
 import { computeReminderStatus } from "@/lib/reminders";
 
 /**
@@ -60,6 +63,102 @@ export async function GET(): Promise<Response> {
   });
 
   return Response.json({ vehicles: summaries });
+}
+
+/**
+ * POST /api/v1/vehicles → create a vehicle for the caller. Enforces the
+ * free-plan vehicle cap (402 with the precise count so the app can show
+ * "2 of 2 — upgrade" rather than a generic block). Returns the new row as a
+ * VehicleSummary so the client can append it without a re-fetch. Auth: Bearer
+ * or cookie. Mirrors the web createVehicle action; garage-app is standalone, so
+ * the schema is inline (like the fuel route).
+ */
+const createSchema = z.object({
+  nickname: z.string().trim().max(60).optional(),
+  year: z.number().int().min(1900).max(2100),
+  make: z.string().trim().min(1).max(60),
+  model: z.string().trim().min(1).max(60),
+  trim: z.string().trim().max(60).optional(),
+  currentMiles: z.number().int().min(0).max(5_000_000).optional(),
+});
+
+export async function POST(req: Request): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return Response.json({ ok: false, message: "Invalid request." }, { status: 400 });
+  }
+  const parsed = createSchema.safeParse(raw);
+  if (!parsed.success) {
+    return Response.json(
+      { ok: false, message: parsed.error.issues[0]?.message ?? "Invalid vehicle." },
+      { status: 400 },
+    );
+  }
+
+  // Free-plan cap check BEFORE writing. A 402 tells the app to route to the
+  // paywall; the counts drive the "2 of 2 vehicles" copy.
+  const cap = await canAddVehicle(auth.userId);
+  if (!cap.allowed) {
+    return Response.json(
+      {
+        ok: false,
+        code: "vehicle_limit",
+        message: `You've reached the ${cap.max}-vehicle limit on the free plan.`,
+        current: cap.current,
+        max: cap.max,
+      },
+      { status: 402 },
+    );
+  }
+
+  const input = parsed.data;
+  const vehicle = await prisma.vehicle.create({
+    data: {
+      userId: auth.userId,
+      nickname: input.nickname?.trim() || null,
+      year: input.year,
+      make: input.make,
+      model: input.model,
+      trim: input.trim?.trim() || null,
+    },
+    select: { id: true, nickname: true, year: true, make: true, model: true },
+  });
+
+  // Seed the odometer so the new card shows mileage immediately, and so MPG has
+  // a baseline once the first fill-up lands.
+  if (input.currentMiles != null) {
+    await prisma.odometerReading.create({
+      data: {
+        vehicleId: vehicle.id,
+        miles: input.currentMiles,
+        recordedAt: new Date(),
+        source: "manual",
+      },
+    });
+  }
+
+  // Return the new row already shaped as a VehicleSummary (no reminders yet).
+  return Response.json(
+    {
+      ok: true,
+      vehicle: {
+        id: vehicle.id,
+        nickname: vehicle.nickname,
+        year: vehicle.year,
+        make: vehicle.make,
+        model: vehicle.model,
+        currentMiles: input.currentMiles ?? null,
+        lastMpg: null,
+        nextDue: null,
+      },
+    },
+    { status: 201 },
+  );
 }
 
 /** Human-friendly "in 320 mi" / "overdue by 2 wks" from the computed remainders. */
