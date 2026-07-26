@@ -13,6 +13,7 @@ CREATE TABLE "User" (
     "emailVerifiedAt" TIMESTAMP(3),
     "pendingEmail" TEXT,
     "isReviewAccount" BOOLEAN NOT NULL DEFAULT false,
+    "aiConsentAt" TIMESTAMP(3),
     "plan" TEXT NOT NULL DEFAULT 'free',
     "planSource" TEXT NOT NULL DEFAULT 'none',
     "planExpiresAt" TIMESTAMP(3),
@@ -742,7 +743,5 @@ ALTER TABLE "Photo" ADD CONSTRAINT "Photo_issueId_fkey" FOREIGN KEY ("issueId") 
 ALTER TABLE "Entitlement" ADD CONSTRAINT "Entitlement_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 
--- A user may belong to at most one household. Prisma can't express a second
--- single-column unique on HouseholdMembership alongside @@unique([householdId,
--- userId]), so add it here to match the SQLite schema.
+-- one household per user (see schema note).
 CREATE UNIQUE INDEX "HouseholdMembership_one_per_user" ON "HouseholdMembership"("userId");

@@ -54,6 +54,14 @@ model User {
   // sign in immediately. Never true for a real signup.
   isReviewAccount Boolean   @default(false)
 
+  // --- AI consent (Phase 8 / Apple 5.1.2(i)) --------------------------------
+  // OCR sends the user's photo to Anthropic (a third-party AI). Apple requires
+  // EXPLICIT, withdrawable permission BEFORE any personal data goes to a
+  // third-party AI — not just a privacy-policy line. null = not consented;
+  // set = consented at that time. The OCR endpoint refuses without it, and the
+  // Settings toggle can clear it back to null.
+  aiConsentAt DateTime?
+
   // --- Entitlements (Part B, non-billing) -----------------------------------
   // Denormalized access cache. The authoritative billing source (the store,
   // reconciled through the Entitlement table) needs Postgres jsonb and lands in

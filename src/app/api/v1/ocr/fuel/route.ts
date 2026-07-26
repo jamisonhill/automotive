@@ -1,5 +1,6 @@
 import { deriveFuelAmounts } from "@/lib/fuel-math";
 import { apiAuth } from "@/lib/api-auth";
+import { prisma } from "@/lib/db";
 import { pumpOcr } from "@/lib/ocr";
 import { isPlausibleFillup, ocrUsage, recordOcrScan } from "@/lib/ocr-quota";
 import { rateLimit } from "@/lib/rate-limit";
@@ -18,6 +19,21 @@ import { getRequestContext } from "@/lib/request-context";
 export async function POST(req: Request): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
+
+  // Apple 5.1.2(i): a photo cannot go to Anthropic without explicit consent.
+  // Enforce it server-side, not just in the UI — a scan without consent is a
+  // hard refusal the client turns into the consent screen.
+  const consent = await prisma.user.findUnique({
+    where: { id: auth.userId },
+    select: { aiConsentAt: true },
+  });
+  if (!consent?.aiConsentAt) {
+    return Response.json(
+      { ok: false, code: "ai_consent_required",
+        message: "Scanning sends your photo to Anthropic. Grant consent to use it." },
+      { status: 403 },
+    );
+  }
 
   // IP burst limit on top of the per-user monthly quota.
   const ctx = getRequestContext(req);

@@ -54,6 +54,9 @@ model User {
   // sign in immediately. Never true for a real signup.
   isReviewAccount Boolean   @default(false)
 
+  // AI consent (Phase 8 / Apple 5.1.2(i)) — see schema.prisma.
+  aiConsentAt DateTime?
+
   // --- Entitlements (Part B, non-billing) -----------------------------------
   // Denormalized access cache. The authoritative billing source (the store,
   // reconciled through the Entitlement table) needs Postgres jsonb and lands in
