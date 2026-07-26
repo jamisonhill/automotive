@@ -25,9 +25,10 @@ import { SESSION_COOKIE_NAME, verifySession } from "@/lib/session-edge";
 const PUBLIC_PATHS = new Set([
   "/login",
   "/signup",
-  // Web reset/verify landing pages — reachable without a session.
+  // Web reset/verify/invite landing pages — reachable without a session.
   "/reset",
   "/verify-email",
+  "/invite",
   // Unauthenticated auth API (mobile + web). Listed individually on purpose:
   // NOT a blanket /api/v1/auth/* allowlist, because verify-email/resend needs
   // a valid session and must stay gated so the proxy sets a trusted x-user-id.
