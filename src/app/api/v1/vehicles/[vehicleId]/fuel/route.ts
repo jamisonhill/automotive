@@ -3,6 +3,7 @@ import { z } from "zod";
 import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
+import { computeTripStats, recomputeFuelMpgFrom } from "@/lib/fuel";
 import { deriveFuelAmounts } from "@/lib/fuel-math";
 
 /**
@@ -68,6 +69,16 @@ export async function POST(
     totalCost: input.totalCost ?? undefined,
   });
 
+  // Fuel economy for this fill, from the prior anchor. Same model the web uses.
+  const stats = await computeTripStats({
+    vehicleId,
+    newOdometer: input.odometer,
+    newGallons: input.gallons,
+    newFilledAt: input.filledAt,
+    partialFill: input.partialFill,
+    missedFill: input.missedFill,
+  });
+
   try {
     const entry = await prisma.fuelEntry.create({
       data: {
@@ -82,6 +93,8 @@ export async function POST(
         partialFill: input.partialFill,
         missedFill: input.missedFill,
         notes: input.notes ?? null,
+        tripMiles: stats.tripMiles,
+        tripMpg: stats.tripMpg,
         clientId: clientId ?? null,
       },
       select: { id: true },
@@ -91,6 +104,11 @@ export async function POST(
     await prisma.odometerReading.create({
       data: { vehicleId, miles: input.odometer, recordedAt: input.filledAt, source: "fuel", sourceId: entry.id },
     });
+
+    // Offline entries can arrive out of order — an entry inserted BEFORE others
+    // changes their "last anchor," so recompute everything from this point
+    // forward to keep MPG correct (no-op when this is the newest entry).
+    await recomputeFuelMpgFrom(vehicleId, input.filledAt);
 
     return Response.json({ ok: true, id: entry.id, deduped: false });
   } catch (err) {
