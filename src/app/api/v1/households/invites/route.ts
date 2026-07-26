@@ -1,13 +1,15 @@
 import { z } from "zod";
 
 import { createHouseholdInvite, InviteError } from "@/lib/invites";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 // POST /api/v1/households/invites  { role }  → owner mints a household invite link.
 const schema = z.object({ role: z.enum(["member", "viewer"]).default("member") });
 
 export async function POST(req: Request): Promise<Response> {
-  const userId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const userId = auth.userId;
   let body: unknown;
   try { body = await req.json(); } catch { body = {}; }
   const parsed = schema.safeParse(body ?? {});

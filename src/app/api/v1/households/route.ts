@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { createHousehold, getMyHousehold, HouseholdError } from "@/lib/households";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 /**
  * GET  /api/v1/households  → the household the caller is in (+ members), or null.
@@ -9,7 +9,9 @@ import { requireUserId } from "@/lib/session";
  * Both gated (session required).
  */
 export async function GET(): Promise<Response> {
-  const userId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const userId = auth.userId;
   const household = await getMyHousehold(userId);
   return Response.json({ household });
 }
@@ -17,7 +19,9 @@ export async function GET(): Promise<Response> {
 const createSchema = z.object({ name: z.string().trim().min(1).max(60) });
 
 export async function POST(req: Request): Promise<Response> {
-  const userId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const userId = auth.userId;
 
   let body: unknown;
   try {

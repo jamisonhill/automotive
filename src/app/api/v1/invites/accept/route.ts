@@ -1,13 +1,15 @@
 import { z } from "zod";
 
 import { acceptInvite, InviteError } from "@/lib/invites";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 // POST /api/v1/invites/accept  { token }  → accept an invite as the current user.
 const schema = z.object({ token: z.string().min(1) });
 
 export async function POST(req: Request): Promise<Response> {
-  const userId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const userId = auth.userId;
   let body: unknown;
   try { body = await req.json(); } catch {
     return Response.json({ ok: false, message: "Invalid request." }, { status: 400 });

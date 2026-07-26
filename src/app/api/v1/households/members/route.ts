@@ -1,13 +1,15 @@
 import { z } from "zod";
 
 import { getMyHousehold, removeMember, HouseholdError } from "@/lib/households";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 // POST /api/v1/households/members  { userId }  → owner removes a member.
 const schema = z.object({ userId: z.string().min(1) });
 
 export async function POST(req: Request): Promise<Response> {
-  const actorId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const actorId = auth.userId;
   let body: unknown;
   try { body = await req.json(); } catch {
     return Response.json({ ok: false, message: "Invalid request." }, { status: 400 });

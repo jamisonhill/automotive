@@ -1,7 +1,7 @@
 import { sendVerificationEmail } from "@/lib/auth/email-verification";
 import { rateLimit } from "@/lib/rate-limit";
 import { getRequestContext } from "@/lib/request-context";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 /**
  * POST /api/v1/auth/verify-email/resend
@@ -12,7 +12,9 @@ import { requireUserId } from "@/lib/session";
  * verified. Rate-limited per user so it can't be used to spam an inbox.
  */
 export async function POST(req: Request): Promise<Response> {
-  const userId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const userId = auth.userId;
 
   const limit = rateLimit(`verify:resend:user:${userId}`, 5, 60 * 60 * 1000);
   if (!limit.ok) {

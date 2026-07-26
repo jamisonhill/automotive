@@ -1,5 +1,5 @@
 import { createPhoto, listPhotos, PhotoAccessError, PHOTO_KINDS, type PhotoKind } from "@/lib/photo-service";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 // GET  /api/v1/vehicles/:vehicleId/photos?serviceEntryId=&issueId=  → list
 // POST /api/v1/vehicles/:vehicleId/photos  (multipart: file, kind, ...)        → upload
@@ -7,7 +7,9 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ vehicleId: string }> },
 ): Promise<Response> {
-  const actorId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const actorId = auth.userId;
   const { vehicleId } = await params;
   const url = new URL(req.url);
   try {
@@ -27,7 +29,9 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ vehicleId: string }> },
 ): Promise<Response> {
-  const actorId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const actorId = auth.userId;
   const { vehicleId } = await params;
 
   const form = await req.formData();

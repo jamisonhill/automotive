@@ -1,13 +1,15 @@
 import { z } from "zod";
 
 import { reorderPhotos, PhotoAccessError } from "@/lib/photo-service";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 // POST /api/v1/photos/reorder  { orderedIds: string[] }
 const schema = z.object({ orderedIds: z.array(z.string().min(1)).min(1) });
 
 export async function POST(req: Request): Promise<Response> {
-  const actorId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const actorId = auth.userId;
   let body: unknown;
   try { body = await req.json(); } catch {
     return Response.json({ ok: false, message: "Invalid request." }, { status: 400 });

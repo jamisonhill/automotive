@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { deletePhoto, setPhotoCaption, PhotoAccessError } from "@/lib/photo-service";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 // PATCH  /api/v1/photos/:id  { caption }   → edit caption
 // DELETE /api/v1/photos/:id                → delete
@@ -11,7 +11,9 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  const actorId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const actorId = auth.userId;
   const { id } = await params;
   let body: unknown;
   try { body = await req.json(); } catch {
@@ -33,7 +35,9 @@ export async function DELETE(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  const actorId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const actorId = auth.userId;
   const { id } = await params;
   try {
     await deletePhoto(actorId, id);

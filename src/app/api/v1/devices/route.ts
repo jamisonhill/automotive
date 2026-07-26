@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { prisma } from "@/lib/db";
-import { requireUserId } from "@/lib/session";
+import { apiAuth } from "@/lib/api-auth";
 
 /**
  * POST /api/v1/devices — register (or refresh) this install's Expo push token.
@@ -19,7 +19,9 @@ const registerDeviceSchema = z.object({
 });
 
 export async function POST(req: Request): Promise<Response> {
-  const userId = await requireUserId();
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const userId = auth.userId;
 
   let body: unknown;
   try {
