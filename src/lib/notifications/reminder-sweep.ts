@@ -2,8 +2,8 @@ import { prisma } from "@/lib/db";
 import { estimateCurrentMiles } from "@/lib/odometer";
 import { computeReminderStatus } from "@/lib/reminders";
 import {
-  getPushTransport,
   sendEmailNotification,
+  sendPushToUserDevices,
 } from "@/lib/notifications/transport";
 
 /**
@@ -222,9 +222,19 @@ async function deliverOnce(params: {
   email: string | null;
 }): Promise<boolean> {
   // Email channel (works today). Push is added the same way once devices exist.
-  const channel = "email";
-  if (!params.email) return false;
+  // How many active devices could receive a push. Combined with the email
+  // address, this tells us whether there's ANY channel — if not, skip entirely
+  // so the occurrence stays un-locked for a later sweep once a channel exists.
+  const deviceCount = await prisma.device.count({
+    where: { userId: params.userId, disabledAt: null },
+  });
+  if (!params.email && deviceCount === 0) return false;
 
+  // Occurrence lock: insert the log row FIRST, keyed on the "email" channel as
+  // the canonical per-occurrence key. Push piggybacks on the same lock, so a
+  // user with both email and devices gets exactly one email + one push per
+  // occurrence, never a retry storm. A P2002 means already handled → skip.
+  const channel = "email";
   try {
     await prisma.notificationLog.create({
       data: {
@@ -244,17 +254,27 @@ async function deliverOnce(params: {
     throw err;
   }
 
-  // We won the insert; actually send. A send failure is logged but the row
-  // stays (it prevents a retry storm); a follow-up could null deliveredAt-based
-  // retry, but for reminders "sent intent recorded" is the important guarantee.
-  await sendEmailNotification({
-    to: params.email,
-    title: params.title,
-    body: params.body,
-  });
+  // We won the insert; actually send on whatever channels the user has. A send
+  // failure is logged but the row stays (it prevents a retry storm); for
+  // reminders "sent intent recorded" is the important guarantee.
+  if (params.email) {
+    await sendEmailNotification({
+      to: params.email,
+      title: params.title,
+      body: params.body,
+    });
+  }
 
-  // Push (stub today) — issue alongside email so the wiring is exercised.
-  void getPushTransport();
+  // Push to every active device the user has registered (real Expo transport
+  // unless PUSH_TRANSPORT=stub). Dead tokens are disabled inside the helper.
+  if (deviceCount > 0) {
+    await sendPushToUserDevices({
+      userId: params.userId,
+      title: params.title,
+      body: params.body,
+      deepLink: params.deepLink,
+    });
+  }
 
   return true;
 }
