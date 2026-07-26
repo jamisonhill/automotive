@@ -306,9 +306,26 @@ model FuelEntry {
   tripMiles Int?   // miles since last full fill
   tripMpg   Float? // tripMiles / gallons (only valid for full fills with no missed fill)
 
+  // Offline-queue idempotency: the mobile outbox sends a clientId, so a retried
+  // push after an ambiguous failure collides here instead of duplicating.
+  clientId  String?
+
   createdAt DateTime @default(now())
 
+  @@unique([vehicleId, clientId])
   @@index([vehicleId, filledAt])
+}
+
+// -----------------------------------------------------------------------------
+// OcrUsage — one row per OCR scan, for monthly quota enforcement. Cheap to
+// count; a monthly aggregate/reaper can compact it later.
+// -----------------------------------------------------------------------------
+model OcrUsage {
+  id        String   @id @default(cuid())
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }
 
 // -----------------------------------------------------------------------------

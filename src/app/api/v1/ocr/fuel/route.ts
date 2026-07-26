@@ -1,0 +1,103 @@
+import { deriveFuelAmounts } from "@/lib/fuel-math";
+import { apiAuth } from "@/lib/api-auth";
+import { pumpOcr } from "@/lib/ocr";
+import { isPlausibleFillup, ocrUsage, recordOcrScan } from "@/lib/ocr-quota";
+import { rateLimit } from "@/lib/rate-limit";
+import { getRequestContext } from "@/lib/request-context";
+
+/**
+ * POST /api/v1/ocr/fuel  (multipart: file)
+ *
+ * Scan a fuel-pump / receipt photo and return extracted fields for the Log
+ * screen to prefill. This is the flagship Pro feature and the single most
+ * expensive endpoint (each call hits the Anthropic API), so it's guarded three
+ * ways: session auth, a monthly per-user quota (free 3 / Pro 200), and an IP
+ * rate limit. The arithmetic plausibility check flags fields for the user to
+ * confirm when total ≠ gallons × price.
+ */
+export async function POST(req: Request): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+
+  // IP burst limit on top of the per-user monthly quota.
+  const ctx = getRequestContext(req);
+  if (ctx.ip) {
+    const limit = rateLimit(`ocr:ip:${ctx.ip}`, 30, 60 * 60 * 1000);
+    if (!limit.ok) {
+      return Response.json(
+        { ok: false, message: "Too many scans. Try again shortly." },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
+      );
+    }
+  }
+
+  // Monthly quota — the paywall trigger. Return the numbers so the client can
+  // show "3 of 3 free scans used — upgrade for more" precisely.
+  const quota = await ocrUsage(auth.userId);
+  if (!quota.allowed) {
+    return Response.json(
+      { ok: false, code: "quota_exceeded", used: quota.used, limit: quota.limit,
+        message: "You've used all your scans for this month." },
+      { status: 402 }, // Payment Required — the paywall
+    );
+  }
+
+  const form = await req.formData();
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return Response.json({ ok: false, message: "A photo is required." }, { status: 400 });
+  }
+
+  // Only the media types the vision model accepts.
+  const mediaType =
+    file.type === "image/png" ? "image/png"
+    : file.type === "image/webp" ? "image/webp"
+    : "image/jpeg";
+
+  const base64 = Buffer.from(await file.arrayBuffer()).toString("base64");
+
+  let ocr;
+  try {
+    ocr = await pumpOcr(base64, mediaType);
+  } catch (err) {
+    console.error("[ocr/fuel] extraction failed:", err);
+    // A model/API failure must NOT consume the user's quota.
+    return Response.json(
+      { ok: false, message: "Couldn't read that photo. Enter the fill-up manually." },
+      { status: 502 },
+    );
+  }
+
+  // Successful call → consume one scan.
+  await recordOcrScan(auth.userId);
+
+  // Derive the missing money field the same way the client and the fuel-create
+  // endpoint do, then check internal consistency.
+  const amounts = deriveFuelAmounts({
+    gallons: ocr.gallons ?? undefined,
+    pricePerGallon: ocr.pricePerGallon ?? undefined,
+    totalCost: ocr.totalCost ?? undefined,
+  });
+  const plausible = isPlausibleFillup({
+    gallons: amounts.gallons ?? null,
+    pricePerGallon: amounts.pricePerGallon ?? null,
+    totalCost: amounts.totalCost ?? null,
+  });
+
+  const after = await ocrUsage(auth.userId);
+  return Response.json({
+    ok: true,
+    fields: {
+      gallons: amounts.gallons ?? null,
+      pricePerGallon: amounts.pricePerGallon ?? null,
+      totalCost: amounts.totalCost ?? null,
+      octane: ocr.octane,
+      station: ocr.station,
+    },
+    // Client highlights these for confirmation when false, or when the model
+    // itself flagged something ambiguous.
+    confident: plausible && !ocr.uncertain,
+    uncertain: ocr.uncertain,
+    quota: { used: after.used, limit: after.limit },
+  });
+}
