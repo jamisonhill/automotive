@@ -64,6 +64,20 @@ export async function proxy(req: NextRequest) {
     return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
+  // The mobile API (/api/v1/*) authenticates per-request via a Bearer access
+  // token INSIDE each route (apiAuth), so it must not be forced through the
+  // cookie gate — a native app has no cookie and would be 307'd to /login.
+  // We still honor a web session cookie if one is present (set x-user-id so
+  // web callers get the fast path), but we never REQUIRE it here.
+  if (pathname.startsWith("/api/v1/")) {
+    const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+    if (token) {
+      const verified = await verifySession(token);
+      if (verified) requestHeaders.set("x-user-id", verified.userId);
+    }
+    return NextResponse.next({ request: { headers: requestHeaders } });
+  }
+
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   if (!token) {
     return redirectToLogin(req);

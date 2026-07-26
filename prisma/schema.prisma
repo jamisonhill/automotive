@@ -74,6 +74,7 @@ model User {
 
   passwordResetTokens      PasswordResetToken[]
   emailVerificationTokens  EmailVerificationToken[]
+  refreshTokens            RefreshToken[]
 
   devices                Device[]
   notificationPreference NotificationPreference?
@@ -128,6 +129,33 @@ model EmailVerificationToken {
   createdAt DateTime  @default(now())
 
   @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+// -----------------------------------------------------------------------------
+// RefreshToken (Phase 3) — the mobile session. Native apps can't use httpOnly
+// cookies, so they hold a short-lived access JWT (verified statelessly) plus a
+// long-lived refresh token stored here (hashed).
+//
+// Rotation with reuse detection: each refresh rotates the token (old → usedAt),
+// and all tokens issued from one login share a `familyId`. If a token that was
+// already rotated is presented again, that's a stolen/replayed token — we
+// revoke the WHOLE family, forcing a fresh login. Standard, and the safe
+// default for public apps.
+// -----------------------------------------------------------------------------
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // hex sha256 of the raw refresh token
+  familyId  String // rotation lineage; reuse of a rotated token revokes the family
+  expiresAt DateTime
+  usedAt    DateTime? // set when this token is rotated (single-use)
+  revokedAt DateTime? // set on logout or family revocation
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
   @@index([expiresAt])
 }
 
