@@ -297,6 +297,7 @@ model ServiceEntry {
   id          String   @id @default(cuid())
   vehicleId   String
   vehicle     Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  photos      Photo[]  // before/after/receipt/part shots (A.6)
   category    String   // 'routine' | 'repair' | 'inspection' | 'modification' | 'diagnostic'
   serviceType String   // 'oil_change', 'alternator', etc.
   customLabel String?  // when serviceType='custom'
@@ -536,6 +537,7 @@ model Issue {
   id                     String    @id @default(cuid())
   vehicleId              String
   vehicle                Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  photos                 Photo[]   // damage/symptom shots (A.6)
   reportedAt             DateTime  @default(now())
   reportedMileage        Int?
   status                 String    // 'open' | 'monitoring' | 'resolved'
@@ -632,34 +634,51 @@ model Invite {
 }
 
 // -----------------------------------------------------------------------------
-// Photo (A.6) — generalized attachment. Replaces the single Vehicle.photoPath /
-// FuelEntry.receiptPath / ServiceEntry.receiptPath strings with one model that
-// attaches to any entity via (entityType, entityId), supports ordering,
-// captions, thumbnails, and a before/after slot for service work.
+// Photo (A.6) — generalized attachment. Replaces Vehicle.photoPath and
+// ServiceEntry.receiptPath with one model supporting before/after, ordering,
+// captions, and thumbnails.
+//
+// vehicleId is ALWAYS set — it's the access anchor, so authorization is one
+// indexed lookup, not a relation walk. Attachment to a specific record uses a
+// typed FK (serviceEntryId / issueId) so deleting that record cascades its
+// photos. clientId gives the offline upload queue idempotency: a retried
+// upload with the same clientId collides on @@unique([vehicleId, clientId])
+// instead of creating a duplicate.
 // -----------------------------------------------------------------------------
 model Photo {
-  id              String   @id @default(cuid())
-  // Which record this hangs off. Loose polymorphic link (not a hard FK) because
-  // it attaches to many tables: 'vehicle' | 'fuel' | 'service' | 'issue' | 'baseline'.
-  entityType      String
-  entityId        String
-  // The vehicle this ultimately belongs to — denormalized so access checks and
-  // "all photos for this car" queries don't need a per-type join.
-  vehicleId       String
-  vehicle         Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
-  storageKey      String // object-storage key (R2 after Phase 7); path on NAS today
-  thumbKey        String?
-  contentType     String?
-  byteSize        Int?
-  width           Int?
-  height          Int?
-  caption         String?
-  // For service before/after pairs. null for everything else.
-  slot            String? // 'before' | 'after' | null
-  sortOrder       Int      @default(0)
+  id             String   @id @default(cuid())
+
+  vehicleId      String
+  vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  // Attachment target. Zero or one set. Zero = a vehicle-level photo.
+  serviceEntryId String?
+  serviceEntry   ServiceEntry? @relation(fields: [serviceEntryId], references: [id], onDelete: Cascade)
+  issueId        String?
+  issue          Issue?        @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  kind      String // 'before' | 'after' | 'receipt' | 'part' | 'damage' | 'vehicle' | 'other'
+  caption   String? // <= 200 chars
+  sortOrder Int     @default(0)
+
+  // --- storage ---
+  storageKey String  @unique // NAS filename today; "u/<owner>/v/<vehicle>/<cuid>.jpg" on R2 (Phase 7)
+  thumbKey   String? // 400px longest edge
+  mimeType   String
+  bytes      Int
+  width      Int?
+  height     Int?
+  sha256     String // integrity + client-side dedup hint
+  status     String  @default("pending") // 'pending' | 'ready' | 'failed'
+
+  capturedAt      DateTime? // EXIF DateTimeOriginal when present
+  clientId        String? // client-generated id — offline-queue idempotency
   createdByUserId String?
   createdAt       DateTime @default(now())
 
+  @@unique([vehicleId, clientId]) // idempotent retries
   @@index([vehicleId, createdAt])
-  @@index([entityType, entityId, sortOrder])
+  @@index([serviceEntryId, kind, sortOrder])
+  @@index([issueId, sortOrder])
+  @@index([status, createdAt]) // orphan sweeper
 }
