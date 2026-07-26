@@ -71,63 +71,71 @@ export async function createServiceEntry(
   const receipt = extractReceiptFile(formData);
   const receiptPath = receipt ? await saveReceiptUpload(receipt) : null;
 
-  const created = await prisma.serviceEntry.create({
-    data: {
+  // Phase 6 (C.2a): the service entry, its odometer mirror, and the reminder
+  // advance are three related writes. On SQLite they were serialized by the
+  // writer lock; on Postgres (MVCC) a crash or concurrent write between them
+  // could leave a service entry with no odometer reading or an un-advanced
+  // reminder. Wrap them in one transaction so it's all-or-nothing on both.
+  await prisma.$transaction(async (tx) => {
+    const created = await tx.serviceEntry.create({
+      data: {
+        vehicleId,
+        category: parsed.category,
+        serviceType: parsed.serviceType,
+        customLabel:
+          parsed.serviceType === "custom" ? parsed.customLabel ?? null : null,
+        performedAt: parsed.performedAt,
+        odometer: parsed.odometer,
+
+        partBrand: parsed.partBrand ?? null,
+        partNumber: parsed.partNumber ?? null,
+        partCondition: parsed.partCondition ?? null,
+        supplier: parsed.supplier ?? null,
+
+        warrantyMonths: parsed.warrantyMonths ?? null,
+        warrantyMiles: parsed.warrantyMiles ?? null,
+
+        partsCost: parsed.partsCost ?? null,
+        laborCost: parsed.laborCost ?? null,
+        totalCost: parsed.totalCost ?? null,
+
+        diy: parsed.diy,
+        shopName: parsed.shopName ?? null,
+
+        symptoms: parsed.symptoms ?? null,
+        diagnosis: parsed.diagnosis ?? null,
+
+        oilType: parsed.oilType ?? null,
+        oilViscosity: parsed.oilViscosity ?? null,
+        oilFilterPart: parsed.oilFilterPart ?? null,
+
+        resolvedIssueId: parsed.resolvedIssueId ?? null,
+        notes: parsed.notes ?? null,
+        receiptPath,
+      },
+    });
+
+    // Mirror to the odometer timeline so other views see the latest mileage.
+    await tx.odometerReading.create({
+      data: {
+        vehicleId,
+        miles: parsed.odometer,
+        recordedAt: parsed.performedAt,
+        source: "service",
+        sourceId: created.id,
+      },
+    });
+
+    // Persistently advance any matching active reminder forward. Forward-only;
+    // custom serviceTypes are skipped inside the helper. Runs on the same tx.
+    await advanceMatchingReminders(
       vehicleId,
-      category: parsed.category,
-      serviceType: parsed.serviceType,
-      customLabel:
-        parsed.serviceType === "custom" ? parsed.customLabel ?? null : null,
-      performedAt: parsed.performedAt,
-      odometer: parsed.odometer,
-
-      partBrand: parsed.partBrand ?? null,
-      partNumber: parsed.partNumber ?? null,
-      partCondition: parsed.partCondition ?? null,
-      supplier: parsed.supplier ?? null,
-
-      warrantyMonths: parsed.warrantyMonths ?? null,
-      warrantyMiles: parsed.warrantyMiles ?? null,
-
-      partsCost: parsed.partsCost ?? null,
-      laborCost: parsed.laborCost ?? null,
-      totalCost: parsed.totalCost ?? null,
-
-      diy: parsed.diy,
-      shopName: parsed.shopName ?? null,
-
-      symptoms: parsed.symptoms ?? null,
-      diagnosis: parsed.diagnosis ?? null,
-
-      oilType: parsed.oilType ?? null,
-      oilViscosity: parsed.oilViscosity ?? null,
-      oilFilterPart: parsed.oilFilterPart ?? null,
-
-      resolvedIssueId: parsed.resolvedIssueId ?? null,
-      notes: parsed.notes ?? null,
-      receiptPath,
-    },
+      parsed.serviceType,
+      parsed.odometer,
+      parsed.performedAt,
+      tx
+    );
   });
-
-  // Mirror to the odometer timeline so other views see the latest mileage.
-  await prisma.odometerReading.create({
-    data: {
-      vehicleId,
-      miles: parsed.odometer,
-      recordedAt: parsed.performedAt,
-      source: "service",
-      sourceId: created.id,
-    },
-  });
-
-  // Phase 6b: persistently advance any matching active reminder forward.
-  // Forward-only; custom serviceTypes are skipped inside the helper.
-  await advanceMatchingReminders(
-    vehicleId,
-    parsed.serviceType,
-    parsed.odometer,
-    parsed.performedAt
-  );
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);

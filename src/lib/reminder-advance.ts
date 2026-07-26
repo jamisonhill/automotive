@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 
 /*
@@ -21,13 +23,18 @@ export async function advanceMatchingReminders(
   vehicleId: string,
   serviceType: string,
   odometer: number,
-  performedAt: Date
+  performedAt: Date,
+  // Accept a transaction client so the caller can make the service write +
+  // odometer write + reminder advance atomic (Phase 6 concurrency fix, C.2b).
+  // Defaults to the shared client for standalone calls. Safe on SQLite and
+  // Postgres alike — both honor transactions.
+  db: Prisma.TransactionClient | typeof prisma = prisma
 ): Promise<void> {
   // Custom entries don't share a serviceType with anything else.
   if (serviceType === "custom") return;
 
   // Bump lastDoneMiles forward only.
-  await prisma.reminder.updateMany({
+  await db.reminder.updateMany({
     where: {
       vehicleId,
       serviceType,
@@ -38,7 +45,7 @@ export async function advanceMatchingReminders(
   });
 
   // Bump lastDoneAt forward only.
-  await prisma.reminder.updateMany({
+  await db.reminder.updateMany({
     where: {
       vehicleId,
       serviceType,

@@ -1,0 +1,750 @@
+// =============================================================================
+// Automotive — Prisma schema
+// =============================================================================
+// SQLite is plenty for a single-user app with 4 cars. The DB file lives on a
+// NAS volume so backups happen via Synology snapshots, not in-app.
+//
+// Conventions:
+// - All IDs are cuid() — short, sortable, URL-safe.
+// - Money is stored as Float (SQLite has no DECIMAL). For a personal app
+//   tracking dollars, this is fine; we never do exact accounting.
+// - Mileage is always Int (whole miles).
+// - Tread depth is Int in 32nds of an inch (the standard US unit).
+// - Pressure is Float PSI.
+// - "category" / "serviceType" are strings rather than enums so we can add
+//   new types without a migration. Validation lives at the API boundary.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/.prisma/client-sqlite"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// User — phase 9 auth. Email + bcrypt hash. One garage per user.
+// -----------------------------------------------------------------------------
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // --- Session revocation ---------------------------------------------------
+  // Bumped on password change, "sign out everywhere", and account deletion.
+  // Every issued session embeds the epoch it was minted with; getSession()
+  // compares and rejects a mismatch. Sessions minted before this field
+  // existed carry no epoch claim, which we treat as 0 — matching the default,
+  // so nobody is logged out during rollout. Cheaper and more reliable than a
+  // Session table, and it works for the stateless web JWT already in prod.
+  sessionEpoch         Int       @default(0)
+  lastPasswordChangeAt DateTime?
+
+  // --- Email verification ---------------------------------------------------
+  // null = unverified. Receiving mail at an address proves control, so a
+  // successful password reset also sets this (see auth flow).
+  emailVerifiedAt DateTime?
+  // Set during an email-change flow; promoted to `email` once verified.
+  pendingEmail    String?
+  // App Review demo accounts skip the "please verify" gate so a reviewer can
+  // sign in immediately. Never true for a real signup.
+  isReviewAccount Boolean   @default(false)
+
+  // --- Entitlements (Part B, non-billing) -----------------------------------
+  // Denormalized access cache. The authoritative billing source (the store,
+  // reconciled through the Entitlement table) needs Postgres jsonb and lands in
+  // Phase 6; until then these fields ARE the source of truth, written by the
+  // grandfather script and (later) the RevenueCat webhook.
+  plan          String    @default("free") // 'free' | 'pro'
+  planSource    String    @default("none") // 'none' | 'grandfathered' | 'store' | 'manual'
+  planExpiresAt DateTime? // null = never expires
+  // Grandfathered founders: permanent Pro that no webhook can lower.
+  isFounder     Boolean   @default(false)
+  // Opaque id sent to RevenueCat as app_user_id (rotatable; not the email/PK).
+  revenueCatId  String?   @unique
+
+  // 9d: each user owns a private garage of vehicles. Cascade delete so
+  // closing an account drops everything (we never offer this UI today,
+  // but the relation should reflect ownership semantics).
+  vehicles     Vehicle[]
+
+  passwordResetTokens      PasswordResetToken[]
+  emailVerificationTokens  EmailVerificationToken[]
+  refreshTokens            RefreshToken[]
+
+  devices                Device[]
+  notificationPreference NotificationPreference?
+  notificationLogs       NotificationLog[]
+
+  // --- Sharing (A.4/A.5) ----------------------------------------------------
+  // Shown to other household members instead of the raw email.
+  displayName     String?
+  ownedHouseholds Household[]           @relation("HouseholdOwner")
+  memberships     HouseholdMembership[]
+  vehicleShares   VehicleShare[]
+  sentInvites     Invite[]              @relation("InviteCreator")
+}
+
+// -----------------------------------------------------------------------------
+// PasswordResetToken — opaque, single-use, expiring reset tokens.
+//
+// The raw token is NEVER stored. We keep sha256(raw). The token is 256 bits of
+// CSPRNG output, so a fast hash is correct here: there is no dictionary to
+// attack (unlike a password), and we need an indexed equality lookup.
+// -----------------------------------------------------------------------------
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // hex sha256 of the raw token
+  expiresAt DateTime
+  usedAt    DateTime? // single-use enforcement
+  requestIp String? // abuse forensics; truncate IPv6 to /64 before storing
+  requestUa String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([expiresAt]) // for the reaper job
+}
+
+// -----------------------------------------------------------------------------
+// EmailVerificationToken — same shape/rules as password reset. Separate table
+// so the two flows can't collide and each can be reaped independently.
+// -----------------------------------------------------------------------------
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The address being verified — usually the user's email, but during an
+  // email-change flow it's the pending address. Bind the token to it so a
+  // stale token can't verify a newer address.
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+// -----------------------------------------------------------------------------
+// RefreshToken (Phase 3) — the mobile session. Native apps can't use httpOnly
+// cookies, so they hold a short-lived access JWT (verified statelessly) plus a
+// long-lived refresh token stored here (hashed).
+//
+// Rotation with reuse detection: each refresh rotates the token (old → usedAt),
+// and all tokens issued from one login share a `familyId`. If a token that was
+// already rotated is presented again, that's a stolen/replayed token — we
+// revoke the WHOLE family, forcing a fresh login. Standard, and the safe
+// default for public apps.
+// -----------------------------------------------------------------------------
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // hex sha256 of the raw refresh token
+  familyId  String // rotation lineage; reuse of a rotated token revokes the family
+  expiresAt DateTime
+  usedAt    DateTime? // set when this token is rotated (single-use)
+  revokedAt DateTime? // set on logout or family revocation
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+// -----------------------------------------------------------------------------
+// Vehicle — the root entity. Everything else hangs off this.
+// -----------------------------------------------------------------------------
+model Vehicle {
+  id              String   @id @default(cuid())
+  // 9d: ownership. Flipped to required in 9d.3 after the cutover backfill
+  // assigned all existing rows to the owner account. createVehicle always
+  // sets userId from the session now, so the constraint is safe.
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nickname        String?  // friendly name like "Daily" or "Truck"
+  year            Int
+  make            String
+  model           String
+  trim            String?
+  vin             String?
+  engine          String?  // e.g. "3.5L V6"
+  transmission    String?  // e.g. "6-speed automatic"
+  drivetrain      String?  // FWD, RWD, AWD, 4WD
+  color           String?
+  licensePlate    String?
+  purchaseDate    DateTime?
+  purchaseMileage Int?
+  purchasePrice   Float?
+  photoPath       String?  // path under /data/photos
+  notes           String?
+  isActive        Boolean  @default(true) // soft-delete: set false instead of removing history
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // --- Sharing (A.4) --------------------------------------------------------
+  // userId above is UNCHANGED — it remains the creator/owner and billing
+  // anchor. householdId is the shared-access path: null = private to `user`;
+  // set = every member of that household gets access at their membership role.
+  // SetNull (not Cascade) so deleting a household never deletes vehicles — it
+  // just un-shares them back to their owner.
+  householdId String?
+  household   Household? @relation(fields: [householdId], references: [id], onDelete: SetNull)
+  shares      VehicleShare[]
+  invites     Invite[]
+
+  baseline         Baseline?
+  odometerReadings OdometerReading[]
+  fuelEntries      FuelEntry[]
+  serviceEntries   ServiceEntry[]
+  tirePressureLogs TirePressureLog[]
+  tireSets         TireSet[]
+  reminders        Reminder[]
+  issues           Issue[]
+  photos           Photo[]
+
+  @@index([householdId, isActive])
+  @@index([userId, isActive]) // listActiveVehicles once the OR-resolver lands
+}
+
+// -----------------------------------------------------------------------------
+// Baseline — used-car snapshot at the time the vehicle is added to the system.
+// One per vehicle. Captures pre-existing wear/condition so future maintenance
+// decisions can be made with the right context.
+// -----------------------------------------------------------------------------
+model Baseline {
+  id                String   @id @default(cuid())
+  vehicleId         String   @unique
+  vehicle           Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  recordedAt        DateTime @default(now())
+  mileageAtBaseline Int
+
+  // Tires — tread depth in 32nds (e.g. new tires are usually 10–11/32)
+  treadFL           Int?
+  treadFR           Int?
+  treadRL           Int?
+  treadRR           Int?
+  tireBrand         String?
+  tireModel         String?
+  tireDotDate       String?  // DOT week/year stamp like "3220" = week 32 of 2020
+
+  // Brakes — pad thickness in mm (new pads are ~10–12mm; replace at ~3mm)
+  brakePadFront     Float?
+  brakePadRear      Float?
+  rotorConditionFront String? // good, lipped, scored, warped, replace
+  rotorConditionRear  String?
+
+  // Battery
+  batteryAgeMonths  Int?
+  batteryCca        Int?     // cold-cranking amps measured by load tester
+  batteryBrand      String?
+
+  // Fluid conditions: new, good, fair, poor, unknown
+  oilCondition           String?
+  coolantCondition       String?
+  brakeFluidCondition    String?
+  transFluidCondition    String?
+  diffFluidCondition     String?
+  powerSteeringCondition String?
+
+  // Belts/hoses overall condition
+  beltsCondition    String?
+  hosesCondition    String?
+
+  // Free-text capture
+  knownIssues       String?  // "AC blows warm, slight oil weep at valve cover"
+  recentService     String?  // what previous owner reportedly did recently
+  notes             String?
+}
+
+// -----------------------------------------------------------------------------
+// OdometerReading — canonical mileage timeline.
+// Every fuel entry, service entry, and manual update writes a row here so
+// "what was the mileage on date X" is a single query, sorted index lookup.
+// -----------------------------------------------------------------------------
+model OdometerReading {
+  id         String   @id @default(cuid())
+  vehicleId  String
+  vehicle    Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  miles      Int
+  recordedAt DateTime
+  source     String   // 'manual', 'fuel', 'service', 'baseline'
+  sourceId   String?  // FK string to source row (loose link, not enforced)
+  createdAt  DateTime @default(now())
+
+  @@index([vehicleId, recordedAt])
+}
+
+// -----------------------------------------------------------------------------
+// FuelEntry — every fill-up.
+// tripMiles and tripMpg are computed at write time and stored, so charts
+// don't have to recompute on every render.
+// -----------------------------------------------------------------------------
+model FuelEntry {
+  id             String   @id @default(cuid())
+  vehicleId      String
+  vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  filledAt       DateTime
+  odometer       Int
+  gallons        Float
+  pricePerGallon Float?
+  totalCost      Float?
+  octane         Int?
+  station        String?
+  partialFill    Boolean  @default(false) // didn't fill to full — exclude from MPG calc
+  missedFill     Boolean  @default(false) // user skipped a previous fill — MPG since last is bogus
+  notes          String?
+
+  // Computed and stored at write time:
+  tripMiles Int?   // miles since last full fill
+  tripMpg   Float? // tripMiles / gallons (only valid for full fills with no missed fill)
+
+  // Offline-queue idempotency: the mobile outbox sends a clientId, so a retried
+  // push after an ambiguous failure collides here instead of duplicating.
+  clientId  String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([vehicleId, clientId])
+  @@index([vehicleId, filledAt])
+}
+
+// -----------------------------------------------------------------------------
+// OcrUsage — one row per OCR scan, for monthly quota enforcement. Cheap to
+// count; a monthly aggregate/reaper can compact it later.
+// -----------------------------------------------------------------------------
+model OcrUsage {
+  id        String   @id @default(cuid())
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// WebhookEvent (Phase 5) — idempotency ledger for RevenueCat webhooks. Retries
+// reuse the provider event id; a unique-constraint collision means "already
+// processed." This is the Postgres-free stand-in: the FULL SubscriptionEvent
+// design (raw jsonb payload for forensics + reconciliation) needs Postgres and
+// lands in Phase 6 (research/05 B.2). We store only what SQLite handles.
+// -----------------------------------------------------------------------------
+model WebhookEvent {
+  id              String    @id @default(cuid())
+  provider        String    @default("revenuecat")
+  providerEventId String    @unique
+  type            String
+  appUserId       String
+  processedAt     DateTime?
+  processingError String?
+  receivedAt      DateTime  @default(now())
+
+  @@index([appUserId, receivedAt])
+}
+
+// -----------------------------------------------------------------------------
+// ServiceEntry — unified table for everything done to the car.
+// `category` distinguishes routine maintenance from major repairs from
+// inspections from modifications. Repairs use the warranty/part fields;
+// routine usually leaves those null.
+//
+// `serviceType` is the specific item: 'oil_change', 'tire_rotation',
+// 'alternator', 'brakes_front_pads', 'water_pump', 'custom', etc. Free string
+// so we can add new types without a migration.
+// -----------------------------------------------------------------------------
+model ServiceEntry {
+  id          String   @id @default(cuid())
+  vehicleId   String
+  vehicle     Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  photos      Photo[]  // before/after/receipt/part shots (A.6)
+  category    String   // 'routine' | 'repair' | 'inspection' | 'modification' | 'diagnostic'
+  serviceType String   // 'oil_change', 'alternator', etc.
+  customLabel String?  // when serviceType='custom'
+  performedAt DateTime
+  odometer    Int
+
+  // Part info (mostly used for repairs)
+  partBrand     String?
+  partNumber    String?
+  partCondition String? // 'new', 'reman', 'used'
+  supplier      String?
+
+  // Warranty (months OR miles, whichever expires first)
+  warrantyMonths Int?
+  warrantyMiles  Int?
+
+  // Cost split — partsCost + laborCost should equal totalCost when both set
+  partsCost Float?
+  laborCost Float?
+  totalCost Float?
+
+  // Where it was done
+  diy      Boolean @default(false)
+  shopName String?
+
+  // Repair-specific narrative
+  symptoms  String?
+  diagnosis String?
+
+  notes       String?
+  receiptPath String? // path under /data/receipts
+
+  // Oil-change specific fields (denormalized for quick lookup)
+  oilType       String? // 'conventional', 'synthetic', 'high-mileage', 'blend'
+  oilViscosity  String? // '5W-30', '0W-20', etc.
+  oilFilterPart String?
+
+  // Optional link from a repair back to the issue/diagnostic that prompted it
+  resolvedIssueId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([vehicleId, performedAt])
+  @@index([vehicleId, serviceType])
+  @@index([vehicleId, category])
+}
+
+// -----------------------------------------------------------------------------
+// TireSet — a set of tires installed at a point in time.
+// Pressure logs and tread depth logs link back to whichever set was on the
+// car at the time of measurement.
+// -----------------------------------------------------------------------------
+model TireSet {
+  id             String   @id @default(cuid())
+  vehicleId      String
+  vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  brand          String
+  model          String
+  size           String   // e.g. "225/65R17"
+  loadIndex      String?
+  speedRating    String?
+  treadwear      Int?     // UTQG treadwear rating
+  installedAt    DateTime
+  installMileage Int
+  removedAt      DateTime?
+  removeMileage  Int?
+  removeReason   String?  // 'worn', 'damage', 'upgrade', 'seasonal'
+  cost           Float?
+  notes          String?
+
+  pressureLogs   TirePressureLog[]
+  treadDepthLogs TreadDepthLog[]
+
+  @@index([vehicleId, installedAt])
+}
+
+// -----------------------------------------------------------------------------
+// TirePressureLog — a single pressure check and/or fill event.
+// Records "before" PSI for each corner; "after" PSI is null if the user just
+// checked without filling. ambientF helps explain seasonal pressure swings.
+// -----------------------------------------------------------------------------
+model TirePressureLog {
+  id         String   @id @default(cuid())
+  vehicleId  String
+  vehicle    Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  tireSetId  String?
+  tireSet    TireSet? @relation(fields: [tireSetId], references: [id])
+  recordedAt DateTime
+  ambientF   Float?   // outside temp at time of measurement
+
+  // Before-fill PSI per corner
+  flBefore Float?
+  frBefore Float?
+  rlBefore Float?
+  rrBefore Float?
+
+  // After-fill PSI per corner (null if it was a check-only event)
+  flAfter Float?
+  frAfter Float?
+  rlAfter Float?
+  rrAfter Float?
+
+  notes String?
+
+  @@index([vehicleId, recordedAt])
+}
+
+// -----------------------------------------------------------------------------
+// TreadDepthLog — periodic tread depth measurements per corner, in 32nds.
+// Used to project replacement mileage.
+// -----------------------------------------------------------------------------
+model TreadDepthLog {
+  id         String   @id @default(cuid())
+  tireSetId  String
+  tireSet    TireSet  @relation(fields: [tireSetId], references: [id], onDelete: Cascade)
+  recordedAt DateTime
+  mileage    Int
+  fl         Int      // 32nds of an inch
+  fr         Int
+  rl         Int
+  rr         Int
+  notes      String?
+
+  @@index([tireSetId, recordedAt])
+}
+
+// -----------------------------------------------------------------------------
+// Reminder — interval-based service due tracker.
+// `intervalMiles` and `intervalMonths` are independent — whichever expires
+// first triggers the reminder. lastDoneMiles/lastDoneAt are advanced when
+// a matching ServiceEntry is logged.
+// -----------------------------------------------------------------------------
+model Reminder {
+  id             String   @id @default(cuid())
+  vehicleId      String
+  vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  label          String   // "Oil change", "Tire rotation"
+  serviceType    String?  // matches ServiceEntry.serviceType for auto-update
+  intervalMiles  Int?
+  intervalMonths Int?
+  lastDoneMiles  Int?
+  lastDoneAt     DateTime?
+  isActive       Boolean  @default(true)
+  notes          String?
+
+  // --- notification config (nulls fall back to engine defaults) -------------
+  notifyEnabled Boolean @default(true)
+  leadMiles     Int? // per-reminder override of DUE_SOON_MILES (500)
+  leadDays      Int? // per-reminder override of DUE_SOON_DAYS (30)
+
+  // --- notification state (written only by the sweep worker) ----------------
+  lastNotifiedStatus String? // 'due_soon' | 'overdue' — what we last told the user
+  lastNotifiedAt     DateTime?
+  lastNotifiedDueKey String? // identity of the occurrence; see dedupe below
+  snoozedUntil       DateTime?
+  snoozedAtMiles     Int?
+
+  @@index([vehicleId, isActive])
+  @@index([isActive, notifyEnabled]) // worker sweep
+}
+
+// -----------------------------------------------------------------------------
+// Device — push targets. One row per app install. Expo push tokens are
+// per-install and rotate, so always upsert on the token value and treat rows
+// as ephemeral. Populated by the mobile app (Phase 4); the sweep reads them.
+// -----------------------------------------------------------------------------
+model Device {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expoPushToken String   @unique
+  platform     String // 'ios' | 'android'
+  deviceName   String?
+  appVersion   String?
+  osVersion    String?
+  timezone     String    @default("America/New_York") // IANA; drives send time
+  lastSeenAt   DateTime  @default(now())
+  disabledAt   DateTime? // set when Expo reports DeviceNotRegistered
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, disabledAt])
+}
+
+// -----------------------------------------------------------------------------
+// NotificationPreference — one row per user. Separate table so the settings
+// screen is a single read and the hot User row stays small.
+// -----------------------------------------------------------------------------
+model NotificationPreference {
+  userId                 String   @id
+  user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushEnabled            Boolean  @default(true)
+  emailEnabled           Boolean  @default(true)
+  remindersEnabled       Boolean  @default(true)
+  odometerPromptsEnabled Boolean  @default(true)
+  digestMode             String   @default("daily") // 'immediate' | 'daily' | 'weekly' | 'off'
+  sendHourLocal          Int      @default(9) // 0-23, in the device timezone
+  quietHoursStart        Int? // minutes from local midnight
+  quietHoursEnd          Int?
+  updatedAt              DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// NotificationLog — delivery ledger AND the de-dup mechanism. The @@unique on
+// (userId, dedupeKey, channel) is what guarantees we never send the same
+// occurrence twice: the sweep inserts a log row first, and a unique-constraint
+// collision means "already sent, skip." Also the record for "I never got a
+// notification" debugging.
+// -----------------------------------------------------------------------------
+model NotificationLog {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vehicleId    String?
+  reminderId   String?
+  kind         String // 'reminder_due' | 'reminder_overdue' | 'odometer_stale' | 'invite' | 'billing'
+  dedupeKey    String
+  channel      String // 'push' | 'email'
+  title        String
+  body         String
+  deepLink     String?
+  sentAt       DateTime  @default(now())
+  expoTicketId String?
+  deliveredAt  DateTime?
+  errorCode    String?
+
+  @@unique([userId, dedupeKey, channel])
+  @@index([userId, sentAt])
+}
+
+// -----------------------------------------------------------------------------
+// Issue — symptoms / problems / DTCs the user wants to track.
+// May or may not result in a repair. Status flow: open → monitoring → resolved.
+// resolvedServiceEntryId links to the repair that fixed it (if any).
+// -----------------------------------------------------------------------------
+model Issue {
+  id                     String    @id @default(cuid())
+  vehicleId              String
+  vehicle                Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  photos                 Photo[]   // damage/symptom shots (A.6)
+  reportedAt             DateTime  @default(now())
+  reportedMileage        Int?
+  status                 String    // 'open' | 'monitoring' | 'resolved'
+  symptom                String
+  diagnosis              String?
+  dtcCodes               String?   // comma-separated OBD-II codes like "P0301,P0302"
+  resolvedAt             DateTime?
+  resolvedServiceEntryId String?
+  notes                  String?
+
+  @@index([vehicleId, status])
+}
+
+// -----------------------------------------------------------------------------
+// Sharing (A.4/A.5)
+//
+// A Household is a billing + sharing container. Deliberately not "family":
+// roommates and "my dad helps with the truck" are both real. VehicleShare is
+// the per-vehicle escape hatch (share one car without pulling someone into
+// your billing group). Both feed one access resolver (src/lib/access.ts).
+// -----------------------------------------------------------------------------
+model Household {
+  id          String   @id @default(cuid())
+  name        String // "The Hills"
+  ownerUserId String // the payer and final authority
+  owner       User     @relation("HouseholdOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  memberships HouseholdMembership[]
+  vehicles    Vehicle[]
+  invites     Invite[]
+
+  @@index([ownerUserId])
+}
+
+model HouseholdMembership {
+  id              String    @id @default(cuid())
+  householdId     String
+  household       Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            String // 'owner' | 'member' | 'viewer'
+  invitedByUserId String?
+  joinedAt        DateTime  @default(now())
+
+  @@unique([householdId, userId]) // one membership per person per household
+  // NOTE: "a user belongs to at most one household" is also enforced by a raw
+  // partial unique index on (userId) added in the migration — Prisma can't
+  // express a second single-column unique alongside the composite above.
+  @@index([userId])
+}
+
+model VehicleShare {
+  id              String   @id @default(cuid())
+  vehicleId       String
+  vehicle         Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            String // 'member' | 'viewer' (never 'owner')
+  createdByUserId String
+  createdAt       DateTime @default(now())
+
+  @@unique([vehicleId, userId])
+  @@index([userId])
+}
+
+// -----------------------------------------------------------------------------
+// Invite (A.5) — signed, expiring, single-use-ish (capped uses) links that
+// bring someone into a household or share a single vehicle. The raw token is
+// never stored; only sha256(token). Universal links open the app if installed.
+// -----------------------------------------------------------------------------
+model Invite {
+  id            String    @id @default(cuid())
+  tokenHash     String    @unique // hex sha256 of the raw invite token
+  kind          String // 'household' | 'vehicle'
+  role          String // 'member' | 'viewer'
+  householdId   String?
+  household     Household? @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  vehicleId     String?
+  vehicle       Vehicle?   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  createdByUserId String
+  createdBy     User      @relation("InviteCreator", fields: [createdByUserId], references: [id], onDelete: Cascade)
+  email         String? // optional: pin the invite to one address
+  maxUses       Int       @default(1)
+  useCount      Int       @default(0)
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([householdId])
+  @@index([vehicleId])
+  @@index([expiresAt])
+}
+
+// -----------------------------------------------------------------------------
+// Photo (A.6) — generalized attachment. Replaces Vehicle.photoPath and
+// ServiceEntry.receiptPath with one model supporting before/after, ordering,
+// captions, and thumbnails.
+//
+// vehicleId is ALWAYS set — it's the access anchor, so authorization is one
+// indexed lookup, not a relation walk. Attachment to a specific record uses a
+// typed FK (serviceEntryId / issueId) so deleting that record cascades its
+// photos. clientId gives the offline upload queue idempotency: a retried
+// upload with the same clientId collides on @@unique([vehicleId, clientId])
+// instead of creating a duplicate.
+// -----------------------------------------------------------------------------
+model Photo {
+  id             String   @id @default(cuid())
+
+  vehicleId      String
+  vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  // Attachment target. Zero or one set. Zero = a vehicle-level photo.
+  serviceEntryId String?
+  serviceEntry   ServiceEntry? @relation(fields: [serviceEntryId], references: [id], onDelete: Cascade)
+  issueId        String?
+  issue          Issue?        @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  kind      String // 'before' | 'after' | 'receipt' | 'part' | 'damage' | 'vehicle' | 'other'
+  caption   String? // <= 200 chars
+  sortOrder Int     @default(0)
+
+  // --- storage ---
+  storageKey String  @unique // NAS filename today; "u/<owner>/v/<vehicle>/<cuid>.jpg" on R2 (Phase 7)
+  thumbKey   String? // 400px longest edge
+  mimeType   String
+  bytes      Int
+  width      Int?
+  height     Int?
+  sha256     String // integrity + client-side dedup hint
+  status     String  @default("pending") // 'pending' | 'ready' | 'failed'
+
+  capturedAt      DateTime? // EXIF DateTimeOriginal when present
+  clientId        String? // client-generated id — offline-queue idempotency
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@unique([vehicleId, clientId]) // idempotent retries
+  @@index([vehicleId, createdAt])
+  @@index([serviceEntryId, kind, sortOrder])
+  @@index([issueId, sortOrder])
+  @@index([status, createdAt]) // orphan sweeper
+}
