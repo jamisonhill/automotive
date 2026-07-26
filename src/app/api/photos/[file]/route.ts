@@ -1,14 +1,10 @@
-import { stat } from "node:fs/promises";
-import { createReadStream } from "node:fs";
-import path from "node:path";
-
 import { NextResponse } from "next/server";
 
-import { photoDir } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { isSafePhotoFilename } from "@/lib/photos";
 import { accessibleVehicleWhere } from "@/lib/access";
 import { requireUserId } from "@/lib/session";
+import { storage } from "@/lib/storage";
 
 /*
  * Serve a vehicle photo from the data volume.
@@ -52,32 +48,27 @@ export async function GET(
     return new NextResponse("Not found", { status: 404 });
   }
 
-  const fullPath = path.join(photoDir(), file);
+  const ext = file.split(".").pop()?.toLowerCase() ?? "";
+  const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
+  const store = storage("photos");
+
+  // On R2, redirect to a (signed or public) URL so the bytes stream straight
+  // from object storage — the app never proxies them. On the NAS driver
+  // publicUrl is null, so we stream through the seam ourselves.
+  const url = await store.publicUrl(file);
+  if (url) return NextResponse.redirect(url);
 
   try {
-    const stats = await stat(fullPath);
-    if (!stats.isFile()) {
-      return new NextResponse("Not found", { status: 404 });
-    }
-
-    const ext = file.split(".").pop()?.toLowerCase() ?? "";
-    const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
-
-    // Stream the file rather than loading into memory — keeps memory bounded
-    // even if photos grow larger than expected.
-    const stream = createReadStream(fullPath);
-
+    const stream = await store.getStream(file);
     return new NextResponse(stream as unknown as ReadableStream, {
       headers: {
         "Content-Type": mime,
-        "Content-Length": String(stats.size),
         // Hash-based filename means the URL changes when the photo changes,
         // so we can cache aggressively.
         "Cache-Control": "private, max-age=31536000, immutable",
       },
     });
   } catch (err) {
-    // ENOENT (file missing) is the common failure here; treat as 404.
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return new NextResponse("Not found", { status: 404 });
     }

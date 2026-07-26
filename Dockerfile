@@ -62,10 +62,14 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 
-# Prisma needs the schema and the engine binaries at runtime to query SQLite.
+# Prisma needs the schema and the engine binaries at runtime to query the DB.
 COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/@prisma ./node_modules/@prisma
+# The prisma CLI itself — needed by Render's preDeployCommand
+# (`npx prisma migrate deploy`), which applies migrations before traffic
+# switches. Not part of the Next standalone tree, so copy it explicitly.
+COPY --from=builder --chown=nextjs:nodejs /app/node_modules/prisma ./node_modules/prisma
 
 # Ship one-off maintenance scripts (e.g. Phase 9 vehicle backfill) so they
 # can be executed inside a running container without rebuilding the image.

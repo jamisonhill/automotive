@@ -1,8 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 
-import { photoDir } from "@/lib/config";
+import { storage } from "@/lib/storage";
 
 /*
  * Photo upload handling.
@@ -59,11 +57,10 @@ export async function savePhotoUpload(file: File): Promise<string> {
   const ext = TYPE_TO_EXT[file.type] ?? "bin";
   const filename = `${hash}-${suffix}.${ext}`;
 
-  // Ensure the photo dir exists. mkdir -p semantics with recursive: true.
-  const dir = photoDir();
-  await mkdir(dir, { recursive: true });
-
-  await writeFile(path.join(dir, filename), buffer);
+  // Write through the storage seam — NAS files locally, Cloudflare R2 in the
+  // cloud (STORAGE_DRIVER). The returned filename is what we persist in the DB;
+  // the serving route resolves it through the same seam.
+  await storage("photos").put(filename, buffer, file.type);
 
   return filename;
 }

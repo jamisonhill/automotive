@@ -41,6 +41,8 @@ const PUBLIC_PATHS = new Set([
   "/api/internal/notifications/sweep",
   // RevenueCat webhook — server-to-server, shared-secret auth in the handler.
   "/api/webhooks/revenuecat",
+  // Render health check — public, no session, must never 307.
+  "/api/health",
 ]);
 
 export async function proxy(req: NextRequest) {

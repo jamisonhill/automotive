@@ -1,10 +1,6 @@
-import { stat } from "node:fs/promises";
-import { createReadStream } from "node:fs";
-import path from "node:path";
-
 import { NextResponse } from "next/server";
 
-import { receiptDir } from "@/lib/config";
+import { storage } from "@/lib/storage";
 import { prisma } from "@/lib/db";
 import { isSafeReceiptFilename } from "@/lib/receipts";
 import { accessibleVehicleWhere } from "@/lib/access";
@@ -48,25 +44,19 @@ export async function GET(
     return new NextResponse("Not found", { status: 404 });
   }
 
-  const fullPath = path.join(receiptDir(), file);
+  const ext = file.split(".").pop()?.toLowerCase() ?? "";
+  const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
+  const store = storage("receipts");
+
+  // R2 → redirect to the object URL; NAS → stream through the seam.
+  const url = await store.publicUrl(file);
+  if (url) return NextResponse.redirect(url);
 
   try {
-    const stats = await stat(fullPath);
-    if (!stats.isFile()) {
-      return new NextResponse("Not found", { status: 404 });
-    }
-
-    const ext = file.split(".").pop()?.toLowerCase() ?? "";
-    const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
-
-    const stream = createReadStream(fullPath);
-
+    const stream = await store.getStream(file);
     return new NextResponse(stream as unknown as ReadableStream, {
       headers: {
         "Content-Type": mime,
-        "Content-Length": String(stats.size),
-        // Hash-based filename means the URL changes when content changes,
-        // so we can cache aggressively.
         "Cache-Control": "private, max-age=31536000, immutable",
       },
     });

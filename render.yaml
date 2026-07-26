@@ -1,0 +1,102 @@
+# =============================================================================
+# Render Blueprint — Garage cloud deployment (Phase 7)
+# =============================================================================
+# Declares the whole cloud topology: the Next.js web service, managed Postgres,
+# and the reminder-sweep cron job. Apply with Render's "New Blueprint" flow
+# pointed at this repo, or `render blueprint launch`.
+#
+# Secrets you must fill in the Render dashboard (marked `sync: false` below —
+# Render prompts for them at first deploy and never stores them in git):
+#   ANTHROPIC_API_KEY   — OCR (Haiku 4.5)
+#   RC_WEBHOOK_SECRET   — RevenueCat webhook shared secret
+#   R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET / R2_ACCOUNT_ID / R2_PUBLIC_BASE
+#   EMAIL_PROVIDER / <provider key>  — password-reset + verification mail
+#   SENTRY_DSN          — error tracking (optional)
+#
+# Generated automatically (no action needed): DATABASE_URL, SESSION_SECRET,
+# CRON_SECRET.
+# =============================================================================
+
+databases:
+  - name: garage-postgres
+    databaseName: garage
+    user: garage
+    # `pro` buys 7-day point-in-time recovery (restores to a NEW instance you
+    # validate before cutting over — exactly the rollback primitive the DB
+    # migration needs). `basic` is cheaper with 1-day PITR; `free` has NO
+    # backups — never use it for real data.
+    plan: pro
+    region: ohio
+    postgresMajorVersion: "16"
+
+services:
+  # --- Web service (Next.js) -------------------------------------------------
+  - type: web
+    name: garage-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: ohio
+    plan: standard
+    healthCheckPath: /api/health
+    # Run migrations BEFORE traffic switches. A failed migration blocks the
+    # deploy instead of crash-looping — the Phase 6 runbook's requirement.
+    preDeployCommand: npx prisma migrate deploy
+    autoDeploy: true # deploy on push to the connected branch
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: garage-postgres
+          property: connectionString
+      # Pool must be set explicitly — Render Postgres has no PgBouncer at any
+      # tier, so the app's pool is the only pool (research/05 C.2).
+      - key: PRISMA_CONNECTION_LIMIT
+        value: "10"
+      - key: SESSION_SECRET
+        generateValue: true # 256-bit, stored by Render, never in git
+      - key: CRON_SECRET
+        generateValue: true
+      - key: APP_PUBLIC_URL
+        value: https://garage.duski.org
+      - key: NODE_ENV
+        value: production
+      # --- storage: R2 (photos) — fill these in the dashboard ---
+      - key: STORAGE_DRIVER
+        value: r2
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_PUBLIC_BASE
+        sync: false
+      # --- secrets ---
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: RC_WEBHOOK_SECRET
+        sync: false
+      - key: EMAIL_PROVIDER
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+  # --- Reminder sweep (cron) -------------------------------------------------
+  # Fires the notification sweep every 15 minutes by hitting the internal
+  # endpoint with the shared CRON_SECRET. Runs inside Render's network, so the
+  # call never leaves the platform.
+  - type: cron
+    name: garage-reminder-sweep
+    runtime: docker
+    dockerfilePath: ./deploy/cron.Dockerfile
+    region: ohio
+    schedule: "*/15 * * * *"
+    envVars:
+      - key: SWEEP_URL
+        value: https://garage-web.onrender.com/api/internal/notifications/sweep
+      - key: CRON_SECRET
+        fromService:
+          type: web
+          name: garage-web
+          envVarKey: CRON_SECRET

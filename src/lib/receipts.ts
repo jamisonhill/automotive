@@ -1,8 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 
-import { receiptDir } from "@/lib/config";
+import { storage } from "@/lib/storage";
 
 /*
  * Receipt upload handling.
@@ -56,9 +54,8 @@ export async function saveReceiptUpload(file: File): Promise<string> {
   const ext = TYPE_TO_EXT[file.type] ?? "bin";
   const filename = `${hash}-${suffix}.${ext}`;
 
-  const dir = receiptDir();
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, filename), buffer);
+  // Storage seam — NAS locally, R2 in the cloud (STORAGE_DRIVER).
+  await storage("receipts").put(filename, buffer, file.type);
 
   return filename;
 }
