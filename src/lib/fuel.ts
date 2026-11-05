@@ -65,11 +65,9 @@ export async function computeTripStats(args: ComputeArgs): Promise<TripStats> {
   // No prior anchor → first full fill, can't compute MPG yet.
   if (!lastAnchor) return { tripMiles: null, tripMpg: null };
 
-  // If the previous anchor was itself a missedFill, the "trip" before this
-  // is undefined — we know how many miles, but not how many gallons.
-  if (lastAnchor.missedFill) {
-    return { tripMiles: null, tripMpg: null };
-  }
+  // Note: a missedFill anchor is still a valid starting point. missedFill
+  // only means the trip ENDING at that entry is unknowable; the tank was
+  // still filled full there, so miles and gallons since it are both known.
 
   const tripMiles = args.newOdometer - lastAnchor.odometer;
   if (tripMiles <= 0) {
