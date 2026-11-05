@@ -66,7 +66,7 @@ The production deploy is fully automated:
 
 First-time setup on the NAS, the Cloudflare side, and Face ID enrollment:
 
-- **`docs/cloudflare-setup.md`** — Cloudflare Tunnel + Access + WebAuthn (passkey) for `cars.duski.org`
+- **`docs/cloudflare-setup.md`** — Cloudflare Tunnel + Access + WebAuthn (passkey) for `garage.obedworks.com`
 - **`docs/nas-deploy.md`** — Portainer stack with `cloudflared`, Watchtower, and the app
 
 ## Project layout

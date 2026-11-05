@@ -100,7 +100,7 @@ Or do it once locally before deploy and copy `dev.db` over. Either works.
 ## Step 5 — Verify
 
 1. From the NAS or any device on the LAN: `curl -I http://<nas-ip>:3000` should NOT respond — we don't expose the port to the host. That's correct.
-2. Open `https://cars.duski.org` on your iPhone.
+2. Open `https://garage.obedworks.com` on your iPhone.
 3. Cloudflare Access prompt appears → log in via email PIN → register passkey → app loads.
 4. Future visits = Face ID tap, in.
 
