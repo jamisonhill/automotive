@@ -21,7 +21,8 @@ Full history of completed phases is in git (`git log -- .planning/PROGRESS.md`).
 - [ ] Re-save the affected fill-up in prod so its stored MPG recomputes
 - [x] In-app feedback form on /account (ObedFeedback widget, `458934f`), plus a floating button on every page
 - [x] Docs: live URL moved from garage.duski.org → garage.obedworks.com (`9aeba34`)
-- [ ] Hyper Backup job covering `/volume1/docker/automotive/` (unconfirmed)
+- [x] Nightly backup of the DB and photos (`owl-backup.sh` on `owl-host-1`; replaces the NAS Hyper Backup task)
+- [x] Deployed `22da472` to `owl-host-1` (2026-12-11); deploy docs corrected
 
 ## Mobile server work (branch `feat/auth-reset-verify`, local only) ← PAUSED HERE
 Server side for the garage-mobile app. Built, not yet merged to `main`:
@@ -30,5 +31,5 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] Mobile token auth (v1 API, Bearer), fuel + OCR endpoints, photos, timeline, insights
 - [x] Expo push transport + reminder sweep fan-out
 - [x] Postgres migration package + Render blueprint + R2 storage seam
-- [ ] Decide cutover: stay on NAS/SQLite or move to Render/Postgres
+- [ ] Decide cutover: stay on owl-host-1/SQLite or move to Render/Postgres
 - [ ] Push branch to GitHub and merge to `main`

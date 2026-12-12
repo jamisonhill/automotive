@@ -1,24 +1,26 @@
 # Resume — Automotive (garage-app)
 
-**Paused:** 2026-11-04 · **Reason:** MPG bug fixed, feedback form added, docs moved to obedworks.com
+**Paused:** 2026-12-11 · **Reason:** feedback button live, production brought up to date
 **Phase/Task:** Mobile server work on `feat/auth-reset-verify` (unmerged)
 **Tree:** clean · **Last commit:** see `git log -1` on `main` (pause commit)
 
 ## State
-- Live at `https://garage.obedworks.com`; garage.duski.org no longer resolves.
-- `main` has the missed-fill MPG fix (`983c666`) and the feedback form (`458934f`), both pushed.
-- `feat/auth-reset-verify` has ~21 commits of mobile/cloud server work and is
-  local only (no GitHub remote branch). `main` was merged into it after the MPG fix,
-  but not after the feedback form or the docs change.
+- Production runs on `owl-host-1` at `22da472`: MPG fix, floating Feedback button,
+  and the Send Feedback link on /account.
+- Feedback form opens, but no real report has been sent through it yet.
+- `feat/auth-reset-verify` holds the mobile/cloud server work and is local only (no
+  GitHub branch). It does not have the latest `main`.
 - REPORTS.md: no open reports.
 
 ## Next action
 1. In prod, open the fill-up after the "missed prior" one and save it unchanged,
    so its stored MPG recomputes.
 2. `git checkout feat/auth-reset-verify && git merge origin/main`, then push the branch.
-3. Decide the cutover (NAS/SQLite vs Render/Postgres) before merging to `main`.
+3. Decide the cutover (owl-host-1/SQLite vs Render/Postgres) before merging to `main`.
 
 ## Gotchas
+- A push to `main` does not deploy. Follow the Deploy section of the README.
+- Running `next dev` rewrites the tracked `next-env.d.ts`; don't commit that change.
 - `npm run typecheck` fails on stale `.next/types` after switching branches; `rm -rf .next` first.
 - `npx eslint` crashes on an existing config issue (circular JSON in eslintrc compat).
 - No test runner in the repo; verification is a scratch script + local dev server.
