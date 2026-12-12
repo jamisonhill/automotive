@@ -52,13 +52,12 @@ export default function RootLayout({
     <html lang="en">
       <body className="min-h-screen bg-bg-base text-fg-primary antialiased">
         {children}
-        {/* In-app feedback form. data-button="none" hides the floating
-            button; /account has a "Send Feedback" link that opens it. */}
+        {/* In-app feedback form. Shows a floating Feedback button on every
+            page; /account also has a "Send Feedback" link that opens it. */}
         <Script
           src="https://feedback.obedworks.com/api/v1/widget.js"
           data-key={FEEDBACK_APP_KEY}
           data-version={appVersion}
-          data-button="none"
           strategy="afterInteractive"
         />
       </body>

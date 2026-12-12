@@ -1,7 +1,7 @@
 # =============================================================================
 # Build & publish container image to GitHub Container Registry (ghcr.io).
-# Watchtower running on the home NAS polls ghcr every ~5 min and auto-updates
-# the running container, so a `git push` to main is the entire deploy.
+# This only builds the image. Production (owl-host-1) pins an image digest, so
+# deploying is a separate manual step: see the Deploy section of the README.
 # =============================================================================
 
 name: Build and publish image
@@ -44,7 +44,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # Tag with both `latest` (Watchtower watches this) and a short SHA
+          # Tag with both `latest` (the newest build) and a short SHA
           # (so you can pin/rollback to a specific commit if needed).
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}

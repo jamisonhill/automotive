@@ -1,5 +1,8 @@
 # Deploying Automotive to the home NAS via Portainer
 
+> **Retired (2026-09-24).** Production moved to `owl-host-1`, and a push to `main` no longer
+> deploys. See the Deploy section of the README. Kept as a record of the NAS setup.
+
 This walks through the one-time setup. After this, every `git push` to `main` triggers GitHub Actions to build and push a new image; Watchtower on the NAS picks it up within ~5 minutes and restarts the container with the new code.
 
 ---

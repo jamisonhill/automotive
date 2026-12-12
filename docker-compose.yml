@@ -1,3 +1,6 @@
+# RETIRED 2026-09-24: production now runs on owl-host-1 from the serverMigration
+# repo's owl-host-1/apps/automotive/docker-compose.yml. Editing this deploys nothing.
+#
 # =============================================================================
 # Portainer stack for Automotive — production deployment on home NAS.
 # =============================================================================

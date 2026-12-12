@@ -5,9 +5,9 @@
 > signed session cookie verified by `src/proxy.ts`). Multiple users can
 > sign up — each has a private garage.
 >
-> The **Cloudflare Tunnel** half of this guide is still accurate:
-> `garage.obedworks.com` continues to route Cloudflare → Tunnel → NAS
-> container. Nothing about the tunnel changed.
+> The **Cloudflare Tunnel** half of this guide is accurate
+> in outline only: since 2026-09-24 `garage.obedworks.com` routes through the
+> tunnel on `owl-host-1`, not the NAS. See the Deploy section of the README.
 >
 > The **Cloudflare Access** sections (Step 3, Step 4, Step 6) describe
 > the old auth model and should be ignored. If a Zero Trust Access

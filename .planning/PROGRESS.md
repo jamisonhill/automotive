@@ -1,7 +1,8 @@
 # Automotive — Progress
 
 Car maintenance + metrics web app. Multi-tenant, iPhone-first PWA, live at
-`https://garage.obedworks.com`. Push to `main` → GHCR → Watchtower → NAS.
+`https://garage.obedworks.com`. Push to `main` only builds the
+GHCR image; deploying to `owl-host-1` is manual (see README, Deploy).
 Full history of completed phases is in git (`git log -- .planning/PROGRESS.md`).
 
 ## Phase 1: Foundation [COMPLETE]
@@ -18,7 +19,7 @@ Full history of completed phases is in git (`git log -- .planning/PROGRESS.md`).
 ## Maintenance (on `main`)
 - [x] Fix: MPG not computed after a "missed prior" fill (`983c666`, report fb-c673aaa6)
 - [ ] Re-save the affected fill-up in prod so its stored MPG recomputes
-- [x] In-app feedback form on /account (ObedFeedback widget, `458934f`)
+- [x] In-app feedback form on /account (ObedFeedback widget, `458934f`), plus a floating button on every page
 - [x] Docs: live URL moved from garage.duski.org → garage.obedworks.com (`9aeba34`)
 - [ ] Hyper Backup job covering `/volume1/docker/automotive/` (unconfirmed)
 
