@@ -9,6 +9,8 @@
 - `docs/OWL-CUTOVER-RUNBOOK.md` baselines migrations 1–4 (prod was built with
   `db push`), applies the 9 new ones, then grandfathers users. Rehearsed on a prod
   snapshot: empty schema diff, row counts unchanged, API + sweep working.
+- Web fixes merged 2026-12-20 (reset flow, inline form errors, delete confirmation,
+  header inset, draft /terms and /privacy hidden in production).
 - `serverMigration` has the sweep timer, `CRON_SECRET`/`APP_PUBLIC_URL` in compose, and
   receipts added to the nightly backup. Not installed on the host yet.
 

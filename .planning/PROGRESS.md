@@ -35,5 +35,11 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] Branch pushed to GitHub with latest `main` merged in
 - [x] Cutover runbook `docs/OWL-CUTOVER-RUNBOOK.md`, rehearsed on a prod snapshot
 - [x] Sweep timer + receipts backup added in `serverMigration`
+- [x] Web fixes (2026-12-20): password reset can be started, form errors show inline
+      and keep what was typed, delete asks first, header clears the status bar
+- [ ] Finish the legal text in `src/content/legal/` — /terms and /privacy 404 in
+      production until the draft note and placeholders are gone
+- [ ] "Snap pump screen" on the web sends a photo to Anthropic with no consent step
+- [ ] Check the header fix on a real iPhone (installed to the Home Screen)
 - [ ] Pick an email provider (Resend) — reset/verify emails are console-only today
 - [ ] Merge to `main` and run the cutover runbook
