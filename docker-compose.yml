@@ -1,3 +1,6 @@
+# RETIRED 2026-09-24: production now runs on owl-host-1 from the serverMigration
+# repo's owl-host-1/apps/automotive/docker-compose.yml. Editing this deploys nothing.
+#
 # =============================================================================
 # Portainer stack for Automotive — production deployment on home NAS.
 # =============================================================================
@@ -9,7 +12,7 @@
 #
 #   2. Profile `tunnel`       — adds `cloudflared` and assumes you've set
 #      DISABLE_AUTH=false plus the CF_ACCESS_* env vars + TUNNEL_TOKEN.
-#      Public hostname (garage.duski.org) routes through Cloudflare
+#      Public hostname (garage.obedworks.com) routes through Cloudflare
 #      Access → Tunnel → automotive:3000 over the docker network.
 #
 # To activate the tunnel later in Portainer, edit the stack and add

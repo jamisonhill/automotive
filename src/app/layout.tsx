@@ -1,5 +1,12 @@
 import type { Metadata, Viewport } from "next";
+import Script from "next/script";
+
+import { version as appVersion } from "../../package.json";
 import "./globals.css";
+
+// Obed Works feedback key. Not a secret: it ships in page source and can
+// only file reports into this repo's REPORTS.md.
+const FEEDBACK_APP_KEY = "ofk_da19fba71ad78127c0a3799b858d444413b0516da63f09f0";
 
 // Metadata is rendered into the <head> on every page.
 // title.template lets sub-pages set just their portion, e.g. "Fuel | Automotive".
@@ -45,6 +52,14 @@ export default function RootLayout({
     <html lang="en">
       <body className="min-h-screen bg-bg-base text-fg-primary antialiased">
         {children}
+        {/* In-app feedback form. Shows a floating Feedback button on every
+            page; /account also has a "Send Feedback" link that opens it. */}
+        <Script
+          src="https://feedback.obedworks.com/api/v1/widget.js"
+          data-key={FEEDBACK_APP_KEY}
+          data-version={appVersion}
+          strategy="afterInteractive"
+        />
       </body>
     </html>
   );

@@ -1,17 +1,17 @@
-# Cloudflare Tunnel + Access setup for `garage.duski.org`
+# Cloudflare Tunnel + Access setup for `garage.obedworks.com`
 
 > **⚠️ DEPRECATED (Phase 9, 2026-05-12):** Cloudflare Access is no longer
 > used. Auth lives in the app itself now (email/password → bcrypt hash →
 > signed session cookie verified by `src/proxy.ts`). Multiple users can
 > sign up — each has a private garage.
 >
-> The **Cloudflare Tunnel** half of this guide is still accurate:
-> `garage.duski.org` continues to route Cloudflare → Tunnel → NAS
-> container. Nothing about the tunnel changed.
+> The **Cloudflare Tunnel** half of this guide is accurate
+> in outline only: since 2026-09-24 `garage.obedworks.com` routes through the
+> tunnel on `owl-host-1`, not the NAS. See the Deploy section of the README.
 >
 > The **Cloudflare Access** sections (Step 3, Step 4, Step 6) describe
 > the old auth model and should be ignored. If a Zero Trust Access
-> Application named "Automotive" exists for `garage.duski.org`, it can
+> Application named "Automotive" exists for `garage.obedworks.com`, it can
 > be safely deleted — the in-app middleware does the auth gating now.
 >
 > Kept as a record of the original deploy. See `.planning/PHASE-9-AUTH.md`
@@ -22,7 +22,7 @@
 Goal: expose the app to the internet through a Cloudflare Tunnel (no open ports on the NAS), with Cloudflare Access in front so only you can reach it — and so authentication is **Face ID via passkey**, no password screen in the app itself.
 
 End state:
-- `https://garage.duski.org` → Cloudflare → Tunnel → NAS Docker container
+- `https://garage.obedworks.com` → Cloudflare → Tunnel → NAS Docker container
 - First visit on iPhone: enter your email, get a 6-digit code, then **register a passkey**
 - Every subsequent visit: tap the page → Face ID prompt → in
 
@@ -30,7 +30,7 @@ End state:
 
 ## Prerequisites
 
-- `duski.org` already added to Cloudflare (DNS hosted there)
+- `obedworks.com` already added to Cloudflare (DNS hosted there)
 - A Cloudflare Zero Trust team set up (free for up to 50 users — sign up at one.dash.cloudflare.com if you haven't)
 - The NAS is reachable from itself on `localhost:3000` after we deploy the container (covered in `nas-deploy.md`)
 
@@ -53,12 +53,12 @@ Easiest path on a Synology NAS: run `cloudflared` as another Docker container in
 5. Skip the install command page (we're using Docker, not their installer) → **Next**.
 6. On the **Public Hostname** page:
    - Subdomain: `garage`
-   - Domain: `duski.org`
+   - Domain: `obedworks.com`
    - Service Type: `HTTP`
    - URL: `automotive:3000` (this is the Docker service name we'll use in compose)
 7. **Save tunnel**.
 
-Cloudflare automatically creates a CNAME record `garage.duski.org → <tunnel-id>.cfargotunnel.com`. No manual DNS work needed.
+Cloudflare automatically creates a CNAME record `garage.obedworks.com → <tunnel-id>.cfargotunnel.com`. No manual DNS work needed.
 
 ---
 
@@ -73,7 +73,7 @@ This is what gates the app behind Face ID.
    - **Session duration**: `1 month` (long-lived = fewer Face ID prompts)
    - **Application domain**:
      - Subdomain: `garage`
-     - Domain: `duski.org`
+     - Domain: `obedworks.com`
 4. Scroll down to **Identity providers**: leave the default **One-time PIN** enabled (this sends a 6-digit code to your email — we'll use it once to bootstrap, then never again because passkeys take over).
 5. Click **Next** → **Add policy**:
    - **Policy name**: `Owner only`
@@ -114,11 +114,11 @@ The middleware (`src/middleware.ts`) verifies every request's CF Access JWT agai
 
 ## Step 6 — First login
 
-1. Open `https://garage.duski.org` on your iPhone.
+1. Open `https://garage.obedworks.com` on your iPhone.
 2. Cloudflare Access page appears → enter `jhill@mercyhillchurch.com` → **Send me a code**.
 3. Get the 6-digit code from email, paste it.
 4. After successful login, Cloudflare prompts: "Register a security key" → tap → iOS passkey sheet appears → **Face ID** → Done.
-5. Log out, then revisit `garage.duski.org` → choose **Passkey** → **Face ID** → in.
+5. Log out, then revisit `garage.obedworks.com` → choose **Passkey** → **Face ID** → in.
 6. Add the page to your Home Screen so it opens like an app.
 
 ---
@@ -126,5 +126,5 @@ The middleware (`src/middleware.ts`) verifies every request's CF Access JWT agai
 ## Troubleshooting
 
 - **401 from the app immediately after login**: the AUD or team domain is wrong. Double-check both env vars match exactly (no `https://`, no trailing slash on team domain).
-- **CF Access page never appears, app shows 401 directly**: the Tunnel is sending traffic but Access isn't applied to the hostname. Confirm in **Access → Applications** that the app's domain matches `garage.duski.org` exactly.
+- **CF Access page never appears, app shows 401 directly**: the Tunnel is sending traffic but Access isn't applied to the hostname. Confirm in **Access → Applications** that the app's domain matches `garage.obedworks.com` exactly.
 - **Tunnel shows "down" in dashboard**: the `cloudflared` container can't reach Cloudflare. Check it has internet egress and the tunnel token env var is set correctly.

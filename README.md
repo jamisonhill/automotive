@@ -1,6 +1,6 @@
 # Automotive
 
-Personal car maintenance and metrics tracker. Built for iPhone Safari, dark mode only, multi-vehicle. Runs on the home NAS, accessed worldwide via Cloudflare Tunnel + Access (Face ID auth, no password).
+Personal car maintenance and metrics tracker. Built for iPhone Safari, dark mode only, multi-vehicle. Runs on `owl-host-1` behind a Cloudflare Tunnel, with in-app email and password sign-in.
 
 ## What it tracks
 
@@ -16,12 +16,12 @@ Personal car maintenance and metrics tracker. Built for iPhone Safari, dark mode
 ## Stack
 
 - **Next.js 16** (App Router, TypeScript, server actions)
-- **Prisma** + **SQLite** (DB lives in `/data` volume on NAS)
+- **Prisma** + **SQLite** (DB lives in the container's `/data` volume)
 - **Tailwind v4** with a hand-tuned dark-only theme + iOS-feeling component primitives
-- **Cloudflare Access** for auth — passkey/Face ID, no in-app login screen
+- **Session-cookie auth** with in-app signup and login
 - **Claude Haiku** vision for pump-screen OCR
 - **Docker** image published to **ghcr.io** by GitHub Actions
-- **Watchtower** on the NAS auto-updates the running container ~5 min after any push to `main`
+- **Manual deploys** to `owl-host-1` — a push to `main` only builds the image (see [Deploy](#deploy))
 
 ## Local dev
 
@@ -58,16 +58,29 @@ Open <http://localhost:3000>.
 
 ## Deploy
 
-The production deploy is fully automated:
+Production runs on **`owl-host-1`**, not the NAS (moved 2026-09-24). Pushing to `main`
+does **not** deploy. It only builds the image; the server stays on a pinned digest until
+you change it.
 
-1. `git push origin main` →
-2. GitHub Actions builds the Docker image and pushes to `ghcr.io/<you>/automotive:latest` →
-3. Watchtower on the NAS pulls and restarts within ~5 min.
+1. `git push origin main`, then wait for the GitHub Actions build: `gh run watch`
+2. Pull the new image and print its digest:
+   ```bash
+   ssh owl-host-1 'docker pull -q ghcr.io/jamisonhill/automotive:latest && docker image inspect ghcr.io/jamisonhill/automotive:latest --format "{{index .RepoDigests 0}}"'
+   ```
+3. Back up the database:
+   ```bash
+   ssh owl-host-1 'mkdir -p /root/predeploy && sqlite3 /srv/owl/apps/automotive/data/prod.db ".backup /root/predeploy/automotive-$(date +%F).sqlite"'
+   ```
+4. Put the digest on the `image:` line of `/srv/owl/apps/automotive/docker-compose.yml`
+   on the server (keep a `.bak` copy to roll back), then start it:
+   ```bash
+   ssh owl-host-1 'cd /srv/owl/apps/automotive && docker compose up -d'
+   ```
+5. Make the same `image:` change in the `serverMigration` repo's copy,
+   `owl-host-1/apps/automotive/docker-compose.yml`, and commit it.
 
-First-time setup on the NAS, the Cloudflare side, and Face ID enrollment:
-
-- **`docs/cloudflare-setup.md`** — Cloudflare Tunnel + Access + WebAuthn (passkey) for `cars.duski.org`
-- **`docs/nas-deploy.md`** — Portainer stack with `cloudflared`, Watchtower, and the app
+Server details, backups and rollback are in `RUNBOOK.md` in the `serverMigration` repo.
+The setup guides in `docs/` describe the retired NAS deployment and are kept for history.
 
 ## Project layout
 
@@ -85,7 +98,7 @@ First-time setup on the NAS, the Cloudflare side, and Face ID enrollment:
 │   │   ├── cf-access.ts         # Cloudflare Access JWT verification
 │   │   └── utils.ts             # cn() class-merge helper
 │   └── proxy.ts                 # Edge proxy — gates all requests on CF Access JWT
-├── docker-compose.yml           # Production stack: app + cloudflared + watchtower
+├── docker-compose.yml           # Retired NAS stack (production compose is in serverMigration)
 ├── Dockerfile                   # Multi-stage build → Next standalone runtime
 ├── docs/
 │   ├── cloudflare-setup.md

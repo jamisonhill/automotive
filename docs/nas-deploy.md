@@ -1,5 +1,8 @@
 # Deploying Automotive to the home NAS via Portainer
 
+> **Retired (2026-09-24).** Production moved to `owl-host-1`, and a push to `main` no longer
+> deploys. See the Deploy section of the README. Kept as a record of the NAS setup.
+
 This walks through the one-time setup. After this, every `git push` to `main` triggers GitHub Actions to build and push a new image; Watchtower on the NAS picks it up within ~5 minutes and restarts the container with the new code.
 
 ---
@@ -100,7 +103,7 @@ Or do it once locally before deploy and copy `dev.db` over. Either works.
 ## Step 5 — Verify
 
 1. From the NAS or any device on the LAN: `curl -I http://<nas-ip>:3000` should NOT respond — we don't expose the port to the host. That's correct.
-2. Open `https://cars.duski.org` on your iPhone.
+2. Open `https://garage.obedworks.com` on your iPhone.
 3. Cloudflare Access prompt appears → log in via email PIN → register passkey → app loads.
 4. Future visits = Face ID tap, in.
 

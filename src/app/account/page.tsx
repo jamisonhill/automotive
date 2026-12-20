@@ -1,11 +1,12 @@
-import { Mail, LogOut } from "lucide-react";
+import { Mail, LogOut, MessageSquare } from "lucide-react";
 import { format } from "date-fns";
 
 import { signOut } from "@/app/actions/auth";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/page-header";
 import { requireSession } from "@/lib/session";
+import { cn } from "@/lib/utils";
 
 export const metadata = {
   title: "Account",
@@ -50,7 +51,18 @@ export default async function AccountPage() {
         </div>
       </Card>
 
-      <form action={signOut} className="mt-6">
+      {/* The feedback widget (loaded in the root layout) opens its form
+          when any element with data-obed-feedback is clicked. */}
+      <a
+        href="#"
+        data-obed-feedback="Account"
+        className={cn(buttonVariants({ variant: "secondary", size: "lg" }), "mt-6")}
+      >
+        <MessageSquare className="h-5 w-5" />
+        Send Feedback
+      </a>
+
+      <form action={signOut} className="mt-3">
         <Button type="submit" variant="secondary" size="lg">
           <LogOut className="h-5 w-5" />
           Sign out
