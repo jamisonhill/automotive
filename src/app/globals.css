@@ -80,6 +80,9 @@ button {
 }
 
 /* Use safe-area insets for full-bleed layouts on notched iPhones */
+/* The top inset keeps page content below the status bar. The sticky
+   PageHeader cancels it out and re-applies it as its own padding so it
+   stays clear of the status bar while pinned — see page-header.tsx. */
 /* The extra 72px at the bottom lets every page scroll clear of the floating
    Feedback button, so it never sits on top of a form's Save button. */
 body {
