@@ -4,6 +4,7 @@ import { format } from "date-fns";
 import { signOut } from "@/app/actions/auth";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { LegalFooter } from "@/components/legal-footer";
 import { PageHeader } from "@/components/page-header";
 import { requireSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -68,6 +69,8 @@ export default async function AccountPage() {
           Sign out
         </Button>
       </form>
+
+      <LegalFooter />
     </main>
   );
 }

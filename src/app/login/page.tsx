@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LegalFooter } from "@/components/legal-footer";
 import { getSession } from "@/lib/session";
 
 /*
@@ -113,6 +114,8 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           Sign up
         </Link>
       </p>
+
+      <LegalFooter />
     </main>
   );
 }

@@ -12,6 +12,7 @@ import { SESSION_COOKIE_NAME, verifySession } from "@/lib/session-edge";
  *
  * Public paths (no session required):
  *   - /login, /signup, /forgot-password (the unauthenticated screens)
+ *   - /terms, /privacy (legal pages anyone may read)
  *   - Static assets and PWA manifest (handled by the matcher exclusion below)
  *
  * IMPORTANT: this runs in the edge runtime, so the only allowed imports
@@ -30,6 +31,10 @@ const PUBLIC_PATHS = new Set([
   "/reset",
   "/verify-email",
   "/invite",
+  // Legal pages — must be readable without an account (store listings and
+  // the login footer link straight to them).
+  "/terms",
+  "/privacy",
   // Unauthenticated auth API (mobile + web). Listed individually on purpose:
   // NOT a blanket /api/v1/auth/* allowlist, because verify-email/resend needs
   // a valid session and must stay gated so the proxy sets a trusted x-user-id.
