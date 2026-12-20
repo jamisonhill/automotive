@@ -4,16 +4,16 @@ import {
   deleteServiceEntry,
   updateServiceEntry,
 } from "@/app/actions/service";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { PageHeader } from "@/components/page-header";
 import { ServiceForm } from "@/components/service-form";
-import { Button } from "@/components/ui/button";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 import type { ServiceCategory } from "@/lib/service-types";
 
 /**
  * Edit a service entry. Same form as new, prefilled. Includes a delete
- * action (separate <form>) so the user has to explicitly intend it.
+ * action behind a confirmation step (ConfirmDelete).
  */
 export default async function EditServiceEntryPage({
   params,
@@ -61,11 +61,8 @@ export default async function EditServiceEntryPage({
         submitLabel="Save changes"
       />
 
-      <form action={deleteAction} className="mt-6">
-        <Button variant="danger" size="lg" type="submit">
-          Delete service entry
-        </Button>
-      </form>
+      {/* Two-step delete: a quiet trigger, then an explicit confirmation. */}
+      <ConfirmDelete action={deleteAction} itemName="service entry" />
     </main>
   );
 }

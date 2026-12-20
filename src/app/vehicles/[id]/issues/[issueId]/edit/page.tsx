@@ -2,15 +2,15 @@ import { notFound } from "next/navigation";
 
 import { deleteIssue, updateIssue } from "@/app/actions/issues";
 import { IssueForm, type ServiceEntryOption } from "@/components/issue-form";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { PageHeader } from "@/components/page-header";
-import { Button } from "@/components/ui/button";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 import { serviceLabel } from "@/lib/service-types";
 
 /**
  * Edit an issue. Same form as new, prefilled. Includes a delete action
- * (separate <form>) so the user has to explicitly intend it.
+ * (behind a ConfirmDelete confirmation step).
  */
 export default async function EditIssuePage({
   params,
@@ -61,11 +61,8 @@ export default async function EditIssuePage({
         submitLabel="Save changes"
       />
 
-      <form action={deleteAction} className="mt-6">
-        <Button variant="danger" size="lg" type="submit">
-          Delete issue
-        </Button>
-      </form>
+      {/* Two-step delete: a quiet trigger, then an explicit confirmation. */}
+      <ConfirmDelete action={deleteAction} itemName="issue" />
     </main>
   );
 }

@@ -2,14 +2,14 @@ import { notFound } from "next/navigation";
 
 import { deleteFuelEntry, updateFuelEntry } from "@/app/actions/fuel";
 import { FuelForm } from "@/components/fuel-form";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { PageHeader } from "@/components/page-header";
-import { Button } from "@/components/ui/button";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 
 /**
  * Edit a fuel entry. Same form as new, prefilled. Includes a delete action
- * (which uses a separate <form> so the user has to explicitly intend it).
+ * (behind a confirmation step — see ConfirmDelete — so it can't be hit by accident).
  */
 export default async function EditFuelEntryPage({
   params,
@@ -41,13 +41,8 @@ export default async function EditFuelEntryPage({
         submitLabel="Save changes"
       />
 
-      <form action={deleteAction} className="mt-6">
-        {/* type=submit on a danger button. Browsers don't natively confirm,
-            but on iPhone the active:scale + dangerous color makes it clear. */}
-        <Button variant="danger" size="lg" type="submit">
-          Delete fill-up
-        </Button>
-      </form>
+      {/* Two-step delete: a quiet trigger, then an explicit confirmation. */}
+      <ConfirmDelete action={deleteAction} itemName="fill-up" />
     </main>
   );
 }

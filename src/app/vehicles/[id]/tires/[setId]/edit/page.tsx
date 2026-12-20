@@ -5,9 +5,9 @@ import {
   removeTireSet,
   updateTireSet,
 } from "@/app/actions/tires";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { PageHeader } from "@/components/page-header";
 import { TireSetForm, TireSetRemovalForm } from "@/components/tire-set-form";
-import { Button } from "@/components/ui/button";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 
@@ -15,7 +15,7 @@ import { requireUserId } from "@/lib/session";
  * Edit a tire set. Three actions on this page:
  *   - Save changes (TireSetForm)
  *   - Mark as removed (TireSetRemovalForm) — only when set is still active
- *   - Delete (separate <form>) — drops the row entirely. Use with care.
+ *   - Delete (ConfirmDelete, two-step) — drops the row entirely.
  *
  * Editing the install date/mileage updates the linked OdometerReading
  * via updateTireSet.
@@ -84,11 +84,12 @@ export default async function EditTireSetPage({
         </section>
       )}
 
-      <form action={deleteAction} className="mt-8">
-        <Button variant="danger" size="lg" type="submit">
-          Delete tire set
-        </Button>
-      </form>
+      {/* Two-step delete: a quiet trigger, then an explicit confirmation. */}
+      <ConfirmDelete
+        action={deleteAction}
+        itemName="tire set"
+        detail="Its tread readings are deleted too."
+      />
     </main>
   );
 }

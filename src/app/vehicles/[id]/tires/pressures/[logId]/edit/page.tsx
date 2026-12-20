@@ -4,12 +4,12 @@ import {
   deletePressureLog,
   updatePressureLog,
 } from "@/app/actions/tire-pressures";
+import { ConfirmDelete } from "@/components/confirm-delete";
 import { PageHeader } from "@/components/page-header";
 import {
   PressureLogForm,
   type TireSetOption,
 } from "@/components/pressure-log-form";
-import { Button } from "@/components/ui/button";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 
@@ -77,11 +77,8 @@ export default async function EditPressureLogPage({
         submitLabel="Save changes"
       />
 
-      <form action={deleteAction} className="mt-8">
-        <Button variant="danger" size="lg" type="submit">
-          Delete entry
-        </Button>
-      </form>
+      {/* Two-step delete: a quiet trigger, then an explicit confirmation. */}
+      <ConfirmDelete action={deleteAction} itemName="pressure entry" />
     </main>
   );
 }
