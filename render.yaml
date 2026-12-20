@@ -1,3 +1,5 @@
+# PARKED 2026-12-20: prod stays on owl-host-1/SQLite (docs/OWL-CUTOVER-RUNBOOK.md).
+# This blueprint is kept for a possible later move to Render; nothing applies it.
 # =============================================================================
 # Render Blueprint — Garage cloud deployment (Phase 7)
 # =============================================================================

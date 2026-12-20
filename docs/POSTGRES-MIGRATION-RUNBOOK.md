@@ -1,5 +1,8 @@
 # Postgres Migration Runbook (Phase 6)
 
+> **PARKED 2026-12-20:** prod stays on owl-host-1 with SQLite. The live path is
+> `docs/OWL-CUTOVER-RUNBOOK.md`. This is kept for a possible later move.
+
 The highest-risk step in the whole project: moving the live garage.duski.org
 database from SQLite-on-the-NAS to Postgres, carrying years of real vehicle
 history for real people. **Read this whole file before touching anything.**

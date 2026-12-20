@@ -25,7 +25,7 @@ const BCRYPT_COST = 12; // matches signUp
 
 /** Where the reset link points. Override via env for the mobile/prod domains. */
 function resetUrl(rawToken: string): string {
-  const base = process.env.APP_PUBLIC_URL ?? "https://garage.duski.org";
+  const base = process.env.APP_PUBLIC_URL ?? "https://garage.obedworks.com";
   return `${base}/reset?token=${encodeURIComponent(rawToken)}`;
 }
 

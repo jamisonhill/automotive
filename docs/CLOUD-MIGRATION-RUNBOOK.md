@@ -1,5 +1,8 @@
 # Cloud Migration Runbook (Phase 7)
 
+> **PARKED 2026-12-20:** prod stays on owl-host-1 with SQLite. The live path is
+> `docs/OWL-CUTOVER-RUNBOOK.md`. This is kept for a possible later move.
+
 Move garage.duski.org off the home NAS onto **Render** (app + Postgres + cron)
 with photos on **Cloudflare R2**. This is the pre-launch step: App Store / Play
 reviewers hit the API during review, and a home-internet outage during review

@@ -1,25 +1,25 @@
 # Resume — Automotive (garage-app)
 
-**Paused:** 2026-12-11 · **Reason:** feedback button live, production brought up to date
-**Phase/Task:** Mobile server work on `feat/auth-reset-verify` (unmerged)
-**Tree:** clean · **Last commit:** see `git log -1` on `main` (pause commit)
+**Paused:** 2026-12-20 · **Reason:** owl-host-1/SQLite chosen; cutover prepared and rehearsed
+**Phase/Task:** Ship `feat/auth-reset-verify` to production on owl-host-1
+**Tree:** clean · **Branch:** `feat/auth-reset-verify` (pushed)
 
 ## State
-- Production runs on `owl-host-1` at `22da472`: MPG fix, floating Feedback button,
-  and the Send Feedback link on /account.
-- Feedback form opens, but no real report has been sent through it yet.
-- `feat/auth-reset-verify` holds the mobile/cloud server work and is local only (no
-  GitHub branch). It does not have the latest `main`.
-- REPORTS.md: no open reports.
+- Decided: prod stays on owl-host-1 with SQLite. Render/Postgres docs are marked PARKED.
+- `docs/OWL-CUTOVER-RUNBOOK.md` baselines migrations 1–4 (prod was built with
+  `db push`), applies the 9 new ones, then grandfathers users. Rehearsed on a prod
+  snapshot: empty schema diff, row counts unchanged, API + sweep working.
+- `serverMigration` has the sweep timer, `CRON_SECRET`/`APP_PUBLIC_URL` in compose, and
+  receipts added to the nightly backup. Not installed on the host yet.
 
 ## Next action
-1. In prod, open the fill-up after the "missed prior" one and save it unchanged,
-   so its stored MPG recomputes.
-2. `git checkout feat/auth-reset-verify && git merge origin/main`, then push the branch.
-3. Decide the cutover (owl-host-1/SQLite vs Render/Postgres) before merging to `main`.
+1. In prod, re-save the fill-up after the "missed prior" one (MPG recompute).
+2. Pick an email provider; password reset/verify emails are console-only (`src/lib/email.ts`).
+3. Merge to `main`, then run `docs/OWL-CUTOVER-RUNBOOK.md`.
 
 ## Gotchas
 - A push to `main` does not deploy. Follow the Deploy section of the README.
+- After switching branches run `npx prisma generate`, or typecheck fails on the stale client.
 - Running `next dev` rewrites the tracked `next-env.d.ts`; don't commit that change.
 - `npm run typecheck` fails on stale `.next/types` after switching branches; `rm -rf .next` first.
 - `npx eslint` crashes on an existing config issue (circular JSON in eslintrc compat).

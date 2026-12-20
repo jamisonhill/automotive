@@ -24,12 +24,16 @@ Full history of completed phases is in git (`git log -- .planning/PROGRESS.md`).
 - [x] Nightly backup of the DB and photos (`owl-backup.sh` on `owl-host-1`; replaces the NAS Hyper Backup task)
 - [x] Deployed `22da472` to `owl-host-1` (2026-12-11); deploy docs corrected
 
-## Mobile server work (branch `feat/auth-reset-verify`, local only) ← PAUSED HERE
+## Mobile server work (branch `feat/auth-reset-verify`, on GitHub) ← PAUSED HERE
 Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] Self-serve password reset + email verification; /reset, /verify-email, /invite pages
 - [x] Households / sharing, entitlements + RevenueCat webhook
 - [x] Mobile token auth (v1 API, Bearer), fuel + OCR endpoints, photos, timeline, insights
 - [x] Expo push transport + reminder sweep fan-out
 - [x] Postgres migration package + Render blueprint + R2 storage seam
-- [ ] Decide cutover: stay on owl-host-1/SQLite or move to Render/Postgres
-- [ ] Push branch to GitHub and merge to `main`
+- [x] Decided (2026-12-20): stay on owl-host-1 with SQLite; Render/Postgres parked
+- [x] Branch pushed to GitHub with latest `main` merged in
+- [x] Cutover runbook `docs/OWL-CUTOVER-RUNBOOK.md`, rehearsed on a prod snapshot
+- [x] Sweep timer + receipts backup added in `serverMigration`
+- [ ] Pick an email provider (Resend) — reset/verify emails are console-only today
+- [ ] Merge to `main` and run the cutover runbook

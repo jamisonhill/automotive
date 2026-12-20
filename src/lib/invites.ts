@@ -36,7 +36,7 @@ export class InviteError extends Error {
 }
 
 function inviteUrl(rawToken: string): string {
-  const base = process.env.APP_PUBLIC_URL ?? "https://garage.duski.org";
+  const base = process.env.APP_PUBLIC_URL ?? "https://garage.obedworks.com";
   return `${base}/invite?token=${encodeURIComponent(rawToken)}`;
 }
 

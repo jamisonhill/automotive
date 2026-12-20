@@ -19,7 +19,7 @@ import { hashToken, mintToken } from "@/lib/tokens";
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours — longer than reset; less sensitive
 
 function verifyUrl(rawToken: string): string {
-  const base = process.env.APP_PUBLIC_URL ?? "https://garage.duski.org";
+  const base = process.env.APP_PUBLIC_URL ?? "https://garage.obedworks.com";
   return `${base}/verify-email?token=${encodeURIComponent(rawToken)}`;
 }
 

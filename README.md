@@ -71,6 +71,13 @@ you change it.
    ```bash
    ssh owl-host-1 'mkdir -p /root/predeploy && sqlite3 /srv/owl/apps/automotive/data/prod.db ".backup /root/predeploy/automotive-$(date +%F).sqlite"'
    ```
+   If the release adds Prisma migrations, apply them now from the new image (before
+   step 4's `up -d`). The first time, follow `docs/OWL-CUTOVER-RUNBOOK.md`, which
+   baselines the migration history. After that:
+   ```bash
+   ssh owl-host-1 'cd /srv/owl/apps/automotive && docker compose run --rm --no-deps automotive node node_modules/prisma/build/index.js migrate deploy'
+   ```
+   (`run` uses the `image:` in the compose file, so set the new digest first.)
 4. Put the digest on the `image:` line of `/srv/owl/apps/automotive/docker-compose.yml`
    on the server (keep a `.bak` copy to roll back), then start it:
    ```bash
@@ -80,7 +87,8 @@ you change it.
    `owl-host-1/apps/automotive/docker-compose.yml`, and commit it.
 
 Server details, backups and rollback are in `RUNBOOK.md` in the `serverMigration` repo.
-The setup guides in `docs/` describe the retired NAS deployment and are kept for history.
+The setup guides in `docs/` describe the retired NAS deployment and the parked Render
+plan, and are kept for history. `docs/OWL-CUTOVER-RUNBOOK.md` is current.
 
 ## Project layout
 
