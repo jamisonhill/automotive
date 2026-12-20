@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleAccess } from "@/lib/access";
 import { canAddVehicle } from "@/lib/entitlements";
 import { savePhotoUpload } from "@/lib/photos";
@@ -35,7 +36,10 @@ import {
 // -----------------------------------------------------------------------------
 // Create vehicle (with optional photo upload)
 // -----------------------------------------------------------------------------
-export async function createVehicle(formData: FormData) {
+export async function createVehicle(
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   const userId = await requireUserId();
 
   // Enforce the free-tier vehicle cap server-side (never trust the client to
@@ -46,7 +50,11 @@ export async function createVehicle(formData: FormData) {
     redirect(`/?upgrade=vehicles&have=${gate.current}&max=${gate.max}`);
   }
 
-  const parsed = vehicleSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = vehicleSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // Photo is a File entry — handle separately from the zod-validated payload.
   const photoFile = formData.get("photo");
@@ -82,12 +90,20 @@ export async function createVehicle(formData: FormData) {
 // -----------------------------------------------------------------------------
 // Update vehicle
 // -----------------------------------------------------------------------------
-export async function updateVehicle(id: string, formData: FormData) {
+export async function updateVehicle(
+  id: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   // Reject the write before touching the form payload if the caller doesn't
   // own this vehicle. Throws 404 — never leaks cross-user existence.
   await requireVehicleAccess(id, "owner"); // owner-only: edit vehicle details
 
-  const parsed = vehicleSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = vehicleSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // Photo update is opt-in: only replace if a new file was sent.
   const photoFile = formData.get("photo");
@@ -125,9 +141,17 @@ export async function archiveVehicle(id: string) {
 // -----------------------------------------------------------------------------
 // Save baseline (upsert — there's at most one per vehicle)
 // -----------------------------------------------------------------------------
-export async function saveBaseline(vehicleId: string, formData: FormData) {
+export async function saveBaseline(
+  vehicleId: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = baselineSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = baselineSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   await prisma.baseline.upsert({
     where: { vehicleId },

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import {
   formDataToObject,
@@ -44,9 +45,17 @@ async function findActiveTireSet(vehicleId: string) {
 // -----------------------------------------------------------------------------
 // Create
 // -----------------------------------------------------------------------------
-export async function createTireSet(vehicleId: string, formData: FormData) {
+export async function createTireSet(
+  vehicleId: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = tireSetSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = tireSetSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // If the user is replacing existing tires, close out the active set
   // first so we never end up with two "current" sets at once.
@@ -103,10 +112,15 @@ export async function createTireSet(vehicleId: string, formData: FormData) {
 export async function updateTireSet(
   vehicleId: string,
   setId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = tireSetSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = tireSetSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const original = await prisma.tireSet.findUnique({ where: { id: setId } });
   if (!original || original.vehicleId !== vehicleId) {
@@ -150,10 +164,15 @@ export async function updateTireSet(
 export async function removeTireSet(
   vehicleId: string,
   setId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = tireSetRemovalSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = tireSetRemovalSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const original = await prisma.tireSet.findUnique({ where: { id: setId } });
   if (!original || original.vehicleId !== vehicleId) {

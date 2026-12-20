@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 
+import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 
 /*
  * Tire-set form — used for both install (new) and edit. The "replacing
@@ -31,7 +33,7 @@ type TireSetDefaults = {
 };
 
 interface TireSetFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: TireSetDefaults;
   /** Whether to render the "replacing my current tires" checkbox. */
   showReplaceToggle: boolean;
@@ -64,7 +66,7 @@ export function TireSetForm({
   );
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="Tire identity" description="Brand, model, and size — found on the sidewall.">
         <Field label="Brand" required>
           <Input
@@ -198,7 +200,7 @@ export function TireSetForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }
 
@@ -209,7 +211,7 @@ export function TireSetForm({
  */
 
 interface TireSetRemovalFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   installMileage: number;
 }
 
@@ -218,7 +220,7 @@ export function TireSetRemovalForm({
   installMileage,
 }: TireSetRemovalFormProps) {
   return (
-    <form action={action} className="space-y-4">
+    <ActionForm action={action} className="space-y-4">
       <Field label="Removed on" required>
         <Input type="date" name="removedAt" required />
       </Field>
@@ -250,6 +252,6 @@ export function TireSetRemovalForm({
       <Button type="submit" variant="secondary" size="lg">
         Mark as removed
       </Button>
-    </form>
+    </ActionForm>
   );
 }

@@ -8,6 +8,7 @@ import { redirect } from "next/navigation";
 
 import { receiptDir } from "@/lib/config";
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { saveReceiptUpload } from "@/lib/receipts";
 import { advanceMatchingReminders } from "@/lib/reminder-advance";
@@ -61,10 +62,15 @@ async function deleteReceiptFile(filename: string | null) {
 // -----------------------------------------------------------------------------
 export async function createServiceEntry(
   vehicleId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = serviceSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = serviceSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // Receipt upload is optional. If a file came through, write it before
   // the DB row so receiptPath is populated on the row from the start.
@@ -149,10 +155,15 @@ export async function createServiceEntry(
 export async function updateServiceEntry(
   vehicleId: string,
   entryId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = serviceSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = serviceSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const original = await prisma.serviceEntry.findUnique({
     where: { id: entryId },

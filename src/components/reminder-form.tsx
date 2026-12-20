@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 
+import { ActionForm, FieldError } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 import {
   serviceTypesByCategory,
   SERVICE_CATEGORIES,
@@ -22,7 +24,7 @@ import {
  *     toggle them, so we keep them available either way without a
  *     dedicated open/close toggle (kept simple for v1).
  *
- * Submission goes through a server action via <form action={...}>.
+ * Submission goes through a server action via <ActionForm>.
  * Don't set encType — React handles it for server-action forms;
  * setting it triggers a console warning on iOS Safari.
  */
@@ -39,7 +41,7 @@ type ReminderDefaults = {
 };
 
 interface ReminderFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: ReminderDefaults;
   submitLabel: string;
 }
@@ -94,7 +96,7 @@ export function ReminderForm({
   const grouped = serviceTypesByCategory();
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="What & when">
         <Field
           label="Service type"
@@ -158,6 +160,9 @@ export function ReminderForm({
             />
           </Field>
         </div>
+        {/* "Set at least one interval" lands here, right under the two boxes. */}
+        <FieldError name="intervalMiles" />
+        <FieldError name="intervalMonths" />
       </Section>
 
       <Section
@@ -233,6 +238,6 @@ export function ReminderForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }

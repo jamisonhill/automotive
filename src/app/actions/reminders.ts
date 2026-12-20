@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { formDataToObject, reminderSchema } from "@/lib/validators";
 
@@ -24,9 +25,17 @@ import { formDataToObject, reminderSchema } from "@/lib/validators";
 // -----------------------------------------------------------------------------
 // Create
 // -----------------------------------------------------------------------------
-export async function createReminder(vehicleId: string, formData: FormData) {
+export async function createReminder(
+  vehicleId: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = reminderSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = reminderSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   await prisma.reminder.create({
     data: {
@@ -53,10 +62,15 @@ export async function createReminder(vehicleId: string, formData: FormData) {
 export async function updateReminder(
   vehicleId: string,
   reminderId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = reminderSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = reminderSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // Confirm ownership before letting edits through.
   const original = await prisma.reminder.findUnique({

@@ -3,11 +3,13 @@
 import Image from "next/image";
 import { useMemo, useState } from "react";
 
+import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 import {
   SERVICE_CATEGORIES,
   type ServiceCategory,
@@ -23,7 +25,7 @@ import {
  *   - Cost split: typing parts + labor auto-fills total on blur.
  *   - Receipt preview: show the existing receipt with a "remove" toggle.
  *
- * The Save submission still uses a server action via <form action={...}>.
+ * The Save submission still uses a server action via <ActionForm>.
  */
 
 type ServiceDefaults = {
@@ -60,7 +62,7 @@ type ServiceDefaults = {
 };
 
 interface ServiceFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: ServiceDefaults;
   submitLabel: string;
 }
@@ -209,7 +211,7 @@ export function ServiceForm({
   const warrantyDefault = selectedDef?.defaultWarrantyMonths;
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="What was done" description="Pick from the catalog or choose Custom.">
         <Field label="Service" required>
           <Select
@@ -533,7 +535,7 @@ export function ServiceForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }
 

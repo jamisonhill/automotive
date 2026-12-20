@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 
+import { ActionForm, FieldError } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 
 /*
  * Per-corner tire pressure log form — client component because:
@@ -17,7 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
  *     post-mount, never at render time). Same pattern as fuel/service/
  *     issue forms.
  *
- * Submission still goes through a server action via <form action={...}>.
+ * Submission still goes through a server action via <ActionForm>.
  * Don't set encType — React handles it for server-action forms; setting
  * it triggers a console warning on iOS Safari.
  */
@@ -61,7 +63,7 @@ export type TireSetOption = {
 };
 
 interface PressureLogFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: PressureLogDefaults;
   tireSetOptions: TireSetOption[];
   submitLabel: string;
@@ -118,7 +120,7 @@ export function PressureLogForm({
   }
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="When">
         <Field label="Date" required>
           <div className="flex gap-2">
@@ -213,6 +215,7 @@ export function PressureLogForm({
                     defaultValue={beforeDefault}
                     placeholder="psi"
                   />
+                  <FieldError name={beforeName} />
                 </div>
                 {showAfter && (
                   <div>
@@ -223,6 +226,7 @@ export function PressureLogForm({
                       defaultValue={afterDefault}
                       placeholder="psi"
                     />
+                    <FieldError name={afterName} />
                   </div>
                 )}
               </div>
@@ -245,6 +249,6 @@ export function PressureLogForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }

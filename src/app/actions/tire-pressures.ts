@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { formDataToObject, pressureLogSchema } from "@/lib/validators";
 
@@ -63,9 +64,17 @@ async function resolveTireSetId(
 // -----------------------------------------------------------------------------
 // Create
 // -----------------------------------------------------------------------------
-export async function createPressureLog(vehicleId: string, formData: FormData) {
+export async function createPressureLog(
+  vehicleId: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = pressureLogSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = pressureLogSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const tireSetId = await resolveTireSetId(vehicleId, parsed.tireSetId);
 
@@ -99,10 +108,15 @@ export async function createPressureLog(vehicleId: string, formData: FormData) {
 export async function updatePressureLog(
   vehicleId: string,
   logId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = pressureLogSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = pressureLogSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // Confirm the log belongs to this vehicle before we let edits through.
   const original = await prisma.tirePressureLog.findUnique({

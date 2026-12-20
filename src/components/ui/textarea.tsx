@@ -19,7 +19,9 @@ const Textarea = React.forwardRef<
           "px-3 py-2 text-base text-fg-primary placeholder:text-fg-muted " +
           "transition-colors resize-y " +
           "focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent " +
-          "disabled:cursor-not-allowed disabled:opacity-50",
+          "disabled:cursor-not-allowed disabled:opacity-50 " +
+          // Red border when ActionForm flags this control after a failed save
+          "aria-[invalid=true]:border-danger",
         className
       )}
       {...props}

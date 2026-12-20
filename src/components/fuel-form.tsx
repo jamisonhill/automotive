@@ -4,10 +4,12 @@ import { Camera, Loader2 } from "lucide-react";
 import { useState, useTransition } from "react";
 
 import { extractPumpData } from "@/app/actions/fuel";
+import { ActionForm, FieldError } from "@/components/action-form";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 import { resizeImageForOcr } from "@/lib/image-resize";
 import { cn } from "@/lib/utils";
 
@@ -18,7 +20,7 @@ import { cn } from "@/lib/utils";
  *   - The "Snap pump" flow opens the camera, resizes, calls the OCR action,
  *     and prefills the fields without a page reload.
  *
- * The "Save" submission still uses a server action via <form action={...}>.
+ * The "Save" submission still uses a server action via <ActionForm>.
  */
 
 type FuelDefaults = {
@@ -35,7 +37,7 @@ type FuelDefaults = {
 };
 
 interface FuelFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: FuelDefaults;
   submitLabel: string;
 }
@@ -180,7 +182,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
         onChange={onPhotoSelected}
         disabled={isOcr}
       />
-      <form action={action} className="space-y-6">
+      <ActionForm action={action} className="space-y-6">
         <Section
           title="Pump"
           description="Snap a photo of the pump screen and we'll fill in the numbers."
@@ -221,6 +223,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
               value={filledAt}
               onChange={(e) => setFilledAt(e.target.value)}
             />
+            <FieldError name="filledAt" />
           </Field>
           <Field label="Odometer" required hint="Whole miles, current reading">
             <Input
@@ -230,6 +233,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
               required
               defaultValue={defaults?.odometer ?? ""}
             />
+            <FieldError name="odometer" />
           </Field>
           <Field label="Gallons" required>
             <Input
@@ -240,6 +244,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
               onChange={(e) => setGallons(e.target.value)}
               onBlur={autofillCost}
             />
+            <FieldError name="gallons" />
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Total cost" hint="$">
@@ -250,6 +255,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
                 onChange={(e) => setTotalCost(e.target.value)}
                 onBlur={autofillCost}
               />
+              <FieldError name="totalCost" />
             </Field>
             <Field label="$ / gallon">
               <Input
@@ -259,6 +265,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
                 onChange={(e) => setPricePerGallon(e.target.value)}
                 onBlur={autofillCost}
               />
+              <FieldError name="pricePerGallon" />
             </Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -270,6 +277,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
                 value={octane}
                 onChange={(e) => setOctane(e.target.value)}
               />
+              <FieldError name="octane" />
             </Field>
             <Field label="Station">
               <Input
@@ -324,7 +332,7 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
         <Button type="submit" size="lg">
           {submitLabel}
         </Button>
-      </form>
+      </ActionForm>
     </>
   );
 }

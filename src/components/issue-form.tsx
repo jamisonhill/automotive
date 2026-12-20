@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 
+import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 
 /*
  * Issue / DTC log form — client component because:
@@ -15,7 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
  *   - We keep DTC entry as plain text (the server normalizes), so this
  *     form doesn't need any complex validation UX.
  *
- * Submission still goes through a server action via <form action={...}>.
+ * Submission still goes through a server action via <ActionForm>.
  */
 
 type IssueStatus = "open" | "monitoring" | "resolved";
@@ -45,7 +47,7 @@ export type ServiceEntryOption = {
 };
 
 interface IssueFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: IssueDefaults;
   serviceEntries: ServiceEntryOption[];
   submitLabel: string;
@@ -95,7 +97,7 @@ export function IssueForm({
   }
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="What's wrong" description="A short description of what you noticed.">
         <Field label="Symptom" required>
           <Textarea
@@ -231,7 +233,7 @@ export function IssueForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }
 

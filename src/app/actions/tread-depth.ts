@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { formDataToObject, treadDepthLogSchema } from "@/lib/validators";
 
@@ -49,11 +50,16 @@ async function assertSetOwnership(vehicleId: string, setId: string) {
 export async function createTreadDepthLog(
   vehicleId: string,
   setId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
   await assertSetOwnership(vehicleId, setId);
-  const parsed = treadDepthLogSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = treadDepthLogSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const created = await prisma.treadDepthLog.create({
     data: {
@@ -94,11 +100,16 @@ export async function updateTreadDepthLog(
   vehicleId: string,
   setId: string,
   logId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
   await assertSetOwnership(vehicleId, setId);
-  const parsed = treadDepthLogSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = treadDepthLogSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // Confirm the log belongs to this set before letting edits through.
   const original = await prisma.treadDepthLog.findUnique({

@@ -1,8 +1,10 @@
+import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 
 /*
  * Used-car baseline intake form.
@@ -46,7 +48,7 @@ type BaselineDefaults = {
 };
 
 interface BaselineFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: BaselineDefaults;
   vehicleSuggestedMileage?: number | null;
   submitLabel: string;
@@ -103,7 +105,7 @@ export function BaselineForm({
     defaults?.mileageAtBaseline ?? vehicleSuggestedMileage ?? "";
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section
         title="Mileage"
         description="The odometer reading the day you're capturing this baseline."
@@ -319,6 +321,6 @@ export function BaselineForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }

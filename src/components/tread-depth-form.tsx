@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 
+import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 import { treadBand } from "@/lib/tread-projection";
 
 /*
@@ -16,7 +18,7 @@ import { treadBand } from "@/lib/tread-projection";
  *   - The "Now" button on recordedAt has to stay hydration-safe
  *     (computed post-mount, never at render time).
  *
- * Submission still goes through a server action via <form action={...}>.
+ * Submission still goes through a server action via <ActionForm>.
  * Don't set encType — React handles it for server-action forms; setting
  * it triggers a console warning on iOS Safari.
  */
@@ -41,7 +43,7 @@ type TreadDepthDefaults = {
 };
 
 interface TreadDepthFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: TreadDepthDefaults;
   /**
    * Last odometer reading on the vehicle. Used to pre-fill mileage on
@@ -100,7 +102,7 @@ export function TreadDepthForm({
     defaults?.mileage != null ? String(defaults.mileage) : num(lastMileage);
 
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="When">
         <Field label="Date" required>
           <div className="flex gap-2">
@@ -161,7 +163,7 @@ export function TreadDepthForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }
 

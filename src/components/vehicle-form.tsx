@@ -1,8 +1,10 @@
+import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { FormAction } from "@/lib/form-state";
 
 /*
  * Shared form layout used by both /vehicles/new and /vehicles/[id]/edit.
@@ -31,7 +33,7 @@ type VehicleDefaults = {
 };
 
 interface VehicleFormProps {
-  action: (formData: FormData) => Promise<void> | void;
+  action: FormAction;
   defaults?: VehicleDefaults;
   submitLabel: string;
   /** When true, hide the photo input (we don't replace photos via /edit yet) */
@@ -54,7 +56,7 @@ export function VehicleForm({
   hidePhoto,
 }: VehicleFormProps) {
   return (
-    <form action={action} className="space-y-6">
+    <ActionForm action={action} className="space-y-6">
       <Section title="Identity">
         <Field label="Nickname" hint="Optional — e.g. 'Daily', 'Truck'">
           <Input name="nickname" defaultValue={defaults?.nickname ?? ""} />
@@ -187,6 +189,6 @@ export function VehicleForm({
       <Button type="submit" size="lg">
         {submitLabel}
       </Button>
-    </form>
+    </ActionForm>
   );
 }

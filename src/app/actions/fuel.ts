@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { computeTripStats, recomputeFuelMpgFrom } from "@/lib/fuel";
 import { pumpOcr, type PumpOcrResult } from "@/lib/ocr";
 import { requireVehicleOwnership } from "@/lib/queries";
@@ -28,9 +29,17 @@ import {
 // -----------------------------------------------------------------------------
 // Create fuel entry
 // -----------------------------------------------------------------------------
-export async function createFuelEntry(vehicleId: string, formData: FormData) {
+export async function createFuelEntry(
+  vehicleId: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = fuelSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = fuelSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const stats = await computeTripStats({
     vehicleId,
@@ -99,10 +108,15 @@ export async function createFuelEntry(vehicleId: string, formData: FormData) {
 export async function updateFuelEntry(
   vehicleId: string,
   entryId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = fuelSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = fuelSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const stats = await computeTripStats({
     vehicleId,

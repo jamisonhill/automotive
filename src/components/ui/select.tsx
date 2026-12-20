@@ -22,7 +22,9 @@ const Select = React.forwardRef<
           "border border-border-subtle px-3 pr-9 py-2 text-base text-fg-primary " +
           "transition-colors " +
           "focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent " +
-          "disabled:cursor-not-allowed disabled:opacity-50",
+          "disabled:cursor-not-allowed disabled:opacity-50 " +
+          // Red border when ActionForm flags this control after a failed save
+          "aria-[invalid=true]:border-danger",
         className
       )}
       // SVG chevron in fg-secondary color, positioned at right

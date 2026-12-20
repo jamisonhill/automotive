@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
+import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { formDataToObject, issueSchema } from "@/lib/validators";
 
@@ -98,9 +99,17 @@ async function syncServiceEntryLink(
 // -----------------------------------------------------------------------------
 // Create
 // -----------------------------------------------------------------------------
-export async function createIssue(vehicleId: string, formData: FormData) {
+export async function createIssue(
+  vehicleId: string,
+  _previousState: FormState,
+  formData: FormData
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = issueSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = issueSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   // If the user didn't type a mileage, fall back to the most recent
   // odometer reading on file — issues are often logged after the fact, and
@@ -154,10 +163,15 @@ export async function createIssue(vehicleId: string, formData: FormData) {
 export async function updateIssue(
   vehicleId: string,
   issueId: string,
+  _previousState: FormState,
   formData: FormData
-) {
+): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
-  const parsed = issueSchema.parse(formDataToObject(formData));
+  // safeParse (not parse) so bad input comes back to the form as a
+  // message instead of throwing and replacing the page with an error.
+  const result = issueSchema.safeParse(formDataToObject(formData));
+  if (!result.success) return validationFailure(result.error);
+  const parsed = result.data;
 
   const original = await prisma.issue.findUnique({
     where: { id: issueId },
