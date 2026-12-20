@@ -15,6 +15,9 @@ import { getSession } from "@/lib/session";
  * on both branches (success → /, failure → back here with the message).
  * Simpler than useFormState wiring for an MVP form with one error slot.
  *
+ * `?reset=requested` shows the "check your email" confirmation after the
+ * /forgot-password form is submitted.
+ *
  * If the user is already logged in, kick them to / so they don't see this
  * page after a fresh session. Mirrors /signup.
  */
@@ -24,7 +27,7 @@ export const metadata = {
 };
 
 interface LoginPageProps {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; reset?: string }>;
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
@@ -32,7 +35,13 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   if (session) redirect("/");
 
   // searchParams is a Promise in Next 16 — await before reading.
-  const { error } = await searchParams;
+  const { error, reset } = await searchParams;
+
+  // `?reset=requested` is where the forgot-password form lands. The wording
+  // is deliberately "if an account exists…": it must read the same whether
+  // or not that email is registered, so it can't be used to probe for
+  // accounts.
+  const resetRequested = reset === "requested";
 
   return (
     <main className="mx-auto max-w-sm px-4 py-12">
@@ -42,6 +51,17 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           Sign in to your account
         </p>
       </div>
+
+      {resetRequested && (
+        <p
+          className="mb-4 rounded-md border border-success/30 bg-success/10 p-3 text-sm text-fg-primary"
+          role="status"
+        >
+          If an account exists for that email, we&apos;ve sent a link to reset
+          your password. It works for 60 minutes. Check your spam folder if
+          it doesn&apos;t arrive.
+        </p>
+      )}
 
       <Card className="p-6">
         <form action={signIn} className="space-y-4">
@@ -78,6 +98,12 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           <Button type="submit" size="lg">
             Sign in
           </Button>
+
+          <p className="text-center text-sm">
+            <Link href="/forgot-password" className="text-accent hover:underline">
+              Forgot password?
+            </Link>
+          </p>
         </form>
       </Card>
 

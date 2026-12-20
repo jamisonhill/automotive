@@ -39,3 +39,6 @@ src/generated/
 # Misc
 *.tsbuildinfo
 # next-env.d.ts is auto-generated but Next.js recommends committing it
+
+# Local throwaway dev database/data used when running the app from a worktree
+.scratch/

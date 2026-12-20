@@ -102,8 +102,11 @@ function ResetInner() {
             <p className="text-sm text-fg-primary">
               This reset link is invalid or has expired.
             </p>
-            <Link href="/login" className="text-sm text-accent hover:underline">
-              Request a new one from the sign-in page
+            <Link
+              href="/forgot-password"
+              className="text-sm text-accent hover:underline"
+            >
+              Request a new reset link
             </Link>
           </div>
         ) : (

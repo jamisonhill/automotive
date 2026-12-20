@@ -11,7 +11,7 @@ import { SESSION_COOKIE_NAME, verifySession } from "@/lib/session-edge";
  * `auto_session` cookie. Missing or invalid → redirect to /login.
  *
  * Public paths (no session required):
- *   - /login, /signup (the unauthenticated screens themselves)
+ *   - /login, /signup, /forgot-password (the unauthenticated screens)
  *   - Static assets and PWA manifest (handled by the matcher exclusion below)
  *
  * IMPORTANT: this runs in the edge runtime, so the only allowed imports
@@ -26,6 +26,7 @@ const PUBLIC_PATHS = new Set([
   "/login",
   "/signup",
   // Web reset/verify/invite landing pages — reachable without a session.
+  "/forgot-password",
   "/reset",
   "/verify-email",
   "/invite",
