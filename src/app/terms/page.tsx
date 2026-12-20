@@ -1,8 +1,10 @@
 import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 
 import { LegalDocument } from "@/components/legal-document";
 import { TERMS_MARKDOWN } from "@/content/legal/terms";
+import { legalPagesArePublished } from "@/content/legal/readiness";
 
 /*
  * /terms — Terms of Service.
@@ -22,6 +24,10 @@ export const metadata = {
 };
 
 export default function TermsofServicePage() {
+  // Until the wording is final, the production site answers "not found"
+  // instead of showing a draft. See src/content/legal/readiness.ts.
+  if (!legalPagesArePublished()) notFound();
+
   return (
     <main className="mx-auto max-w-md px-4 py-6">
       <Link

@@ -1,8 +1,10 @@
 import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
+import { notFound } from "next/navigation";
 
 import { LegalDocument } from "@/components/legal-document";
 import { PRIVACY_MARKDOWN } from "@/content/legal/privacy";
+import { legalPagesArePublished } from "@/content/legal/readiness";
 
 /*
  * /privacy — Privacy Policy.
@@ -22,6 +24,10 @@ export const metadata = {
 };
 
 export default function PrivacyPolicyPage() {
+  // Until the wording is final, the production site answers "not found"
+  // instead of showing a draft. See src/content/legal/readiness.ts.
+  if (!legalPagesArePublished()) notFound();
+
   return (
     <main className="mx-auto max-w-md px-4 py-6">
       <Link
