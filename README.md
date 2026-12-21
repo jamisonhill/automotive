@@ -77,7 +77,7 @@ you change it.
    step 4's `up -d`). The first time, follow `docs/OWL-CUTOVER-RUNBOOK.md`, which
    baselines the migration history. After that:
    ```bash
-   ssh owl-host-1 'cd /srv/owl/apps/automotive && docker compose run --rm --no-deps automotive node node_modules/prisma/build/index.js migrate deploy'
+   ssh owl-host-1 'cd /srv/owl/apps/automotive && docker compose run --rm --no-deps automotive prisma migrate deploy'
    ```
    (`run` uses the `image:` in the compose file, so set the new digest first.)
 4. Put the digest on the `image:` line of `/srv/owl/apps/automotive/docker-compose.yml`

@@ -88,7 +88,7 @@ These run in one-off containers from the **new** image against the same `/data` 
 The old container is still serving, but SQLite handles the short writes.
 
 ```bash
-P="docker compose run --rm --no-deps automotive node node_modules/prisma/build/index.js"
+P="docker compose run --rm --no-deps automotive prisma"
 for m in 20260503003632_init 20260512012220_add_user_model \
          20260512014138_add_vehicle_user_nullable 20260512023812_vehicle_user_required; do
   $P migrate resolve --applied "$m"

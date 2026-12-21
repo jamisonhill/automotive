@@ -22,6 +22,22 @@ COPY package.json package-lock.json* ./
 COPY prisma ./prisma
 RUN npm ci
 
+# The Prisma command-line tool, with ALL of its own dependencies, in a folder of
+# its own. It's needed in the final image to apply database migrations at deploy
+# time (`prisma migrate deploy`).
+#
+# Why a separate install: the runtime image is built from Next's "standalone"
+# output, which carries only the packages the web app imports. Copying just
+# node_modules/prisma across (what this file used to do) left out the packages
+# the CLI itself needs (it failed with "Cannot find module 'effect'"), so the
+# tool could not start. Installing it here gives a complete, self-contained copy.
+# The version is read from the lockfile's install above, so the CLI always
+# matches the Prisma client the app was built with.
+RUN mkdir /prisma-cli && cd /prisma-cli \
+ && npm init -y >/dev/null \
+ && npm install --no-audit --no-fund --omit=dev \
+      "prisma@$(node -p "require('/app/node_modules/prisma/package.json').version")"
+
 
 # ---------- Stage 2: build ----------
 FROM node:22-alpine AS builder
@@ -66,10 +82,14 @@ COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder --chown=nextjs:nodejs /app/node_modules/@prisma ./node_modules/@prisma
-# The prisma CLI itself — needed by Render's preDeployCommand
-# (`npx prisma migrate deploy`), which applies migrations before traffic
-# switches. Not part of the Next standalone tree, so copy it explicitly.
-COPY --from=builder --chown=nextjs:nodejs /app/node_modules/prisma ./node_modules/prisma
+# The Prisma CLI (see the `deps` stage for why it's installed separately), plus
+# a `prisma` command so a deploy can run:
+#   docker compose run --rm --no-deps automotive prisma migrate deploy
+# It reads ./prisma/schema.prisma and ./prisma/migrations from /app, and
+# DATABASE_URL from the environment.
+COPY --from=deps --chown=nextjs:nodejs /prisma-cli/node_modules ./prisma-cli/node_modules
+RUN printf '#!/bin/sh\nexec node /app/prisma-cli/node_modules/prisma/build/index.js "$@"\n' > /usr/local/bin/prisma \
+ && chmod +x /usr/local/bin/prisma
 
 # Ship one-off maintenance scripts (e.g. Phase 9 vehicle backfill) so they
 # can be executed inside a running container without rebuilding the image.
