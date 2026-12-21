@@ -37,6 +37,9 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] Sweep timer + receipts backup added in `serverMigration`
 - [x] Web fixes (2026-12-20): password reset can be started, form errors show inline
       and keep what was typed, delete asks first, header clears the status bar
+- [x] Mobile API for step 3 (2026-12-20): service, fuel edit/delete, reminders
+      (incl. mark done), odometer, vehicle edit/archive, service-type catalog; timeline
+      items carry vehicle and entry ids. `node scripts/check-mobile-api.mjs` (172 checks)
 - [ ] Finish the legal text in `src/content/legal/` — /terms and /privacy 404 in
       production until the draft note and placeholders are gone
 - [ ] "Snap pump screen" on the web sends a photo to Anthropic with no consent step

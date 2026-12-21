@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { getServiceTypeById } from "@/lib/service-types";
 
 /**
  * The unified activity ledger. Fuel-ups, service, and issues from one or many
@@ -141,11 +142,19 @@ function sumOrNull(a: number | null, b: number | null): number | null {
   return (a ?? 0) + (b ?? 0);
 }
 
-/** Turn a snake_case serviceType into a readable label; honor a custom label. */
+/**
+ * The name to show for a service entry: the custom label for "custom", else the
+ * catalog's label ("Engine air filter") — the same wording the entry's own
+ * screen uses, so a row and the screen it opens can't disagree. A type that
+ * isn't in the catalog (an old or hand-entered one) falls back to its id with
+ * the underscores turned into spaces.
+ */
 function labelForService(serviceType: string, customLabel: string | null): string {
   if (serviceType === "custom" && customLabel?.trim()) return customLabel.trim();
+  const fromCatalog = getServiceTypeById(serviceType)?.label;
+  if (fromCatalog) return fromCatalog;
   return serviceType
     .split("_")
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
 }
