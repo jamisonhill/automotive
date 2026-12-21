@@ -18,7 +18,7 @@ Full history of completed phases is in git (`git log -- .planning/PROGRESS.md`).
 
 ## Maintenance (on `main`)
 - [x] Fix: MPG not computed after a "missed prior" fill (`983c666`, report fb-c673aaa6)
-- [ ] Re-save the affected fill-up in prod so its stored MPG recomputes
+- [x] Re-saved the affected fill-up in prod; its MPG recomputed (Jamison, 2026-12-20)
 - [x] In-app feedback form on /account (ObedFeedback widget, `458934f`), plus a floating button on every page
 - [x] Docs: live URL moved from garage.duski.org → garage.obedworks.com (`9aeba34`)
 - [x] Nightly backup of the DB and photos (`owl-backup.sh` on `owl-host-1`; replaces the NAS Hyper Backup task)
@@ -52,8 +52,5 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] **Deployed 2026-12-20** to owl-host-1 (image `sha256:dfafe373…`): database
       baselined + 9 migrations, 2 founders, live at domelight.obedworks.com and
       garage.obedworks.com. Pre-cutover backup in /root/predeploy on the server
-- [ ] After Resend works: `ssh owl-host-1 systemctl enable --now owl-automotive-sweep.timer`
-      (installed, deliberately not enabled — with log-only email the first reminders
-      would be marked sent without reaching anyone)
-- [ ] Resend: create the account, verify obedworks.com, put the key in the server's .env
-      (`docs/OWL-CUTOVER-RUNBOOK.md` §0) — until then emails are only logged
+- [x] Resend configured on the server (2026-12-20): a password reset and a reminder
+      email were delivered; `owl-automotive-sweep.timer` enabled
