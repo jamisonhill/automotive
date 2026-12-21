@@ -1,96 +1,98 @@
 /*
  * Privacy Policy — source text for the /privacy page.
  *
- * This is a VERBATIM copy of the owner's draft (PRIVACY-POLICY.md in the garage-mobile
- * store folder), kept as a string so it ships inside the app bundle with no
- * file reads at runtime. It is rendered by src/components/legal-document.tsx.
+ * Kept as a string so it ships inside the app bundle with no file reads at
+ * runtime. It is rendered by src/components/legal-document.tsx. The same text
+ * is kept in the garage-mobile repo at store/PRIVACY-POLICY.md; change both together.
  *
  * To change the wording, edit the text between the backticks. It is a small
  * subset of Markdown: "# " and "## " headings, blank-line-separated
  * paragraphs, "- " bullet lists, and **bold**. Don't use a backtick or
  * dollar-brace inside it — those would end or break the string.
+ *
+ * The page stays hidden on the production site while this text contains a
+ * draft marker or a bracketed placeholder (see ./readiness.ts).
  */
-export const PRIVACY_MARKDOWN = `# Garage — Privacy Policy
+export const PRIVACY_MARKDOWN = `# Domelight — Privacy Policy
 
-**DRAFT for Jamison's review. Not legal advice.** Have a lawyer or a reputable
-generator review before publishing. Host it at a stable public URL
-(garage.duski.org/privacy) and link it in both store listings and in-app.
-
-**Last updated: [DATE]**
+**Last updated: December 20, 2026**
 
 ## Who we are
 
-Garage ("we", "the app") is a car-maintenance tracker operated by
-[Jamison Hill / your legal entity]. Contact: [support email].
+Domelight is a vehicle record-keeping app for iPhone and iPad, with a website at domelight.obedworks.com. It is made and operated by Obed Works LLC, a North Carolina limited liability company ("Obed Works", "we", "us"). You can reach us at servant@obedworks.com.
+
+## The short version
+
+- We collect what you put into Domelight, and the little we need to run your account.
+- We don't sell your data, and we don't use it for advertising. There are no ad or tracking tools in Domelight.
+- You can export everything you've entered, and delete your account, whenever you like.
 
 ## What we collect
 
-- **Account:** your email address and a securely hashed password. We never store
-  your password in readable form.
-- **Vehicle data you enter:** vehicles, fuel fill-ups, service records, odometer
-  readings, tire and brake condition, reminders, issues, and any notes or
-  photos you add.
-- **Photos:** vehicle, receipt, and fuel-pump photos you choose to add or scan.
-- **Device/technical:** a device identifier for push notifications, app version,
-  and basic diagnostics if error reporting is enabled.
-- **Subscription status:** whether you have an active Pro subscription (managed
-  through Apple/Google; we do not receive or store your payment card details).
-
-We do **not** sell your data. We do **not** use it for advertising.
+- **Account:** your email address and a securely hashed password. We never store your password in readable form.
+- **What you enter:** your vehicles, fuel fill-ups, service records, odometer readings, tire and condition details, reminders, issues, and any notes you add.
+- **Photos:** vehicle, receipt and fuel-pump photos you choose to add or scan.
+- **Settings:** your choices about notifications and AI scanning, and when you made them.
+- **Notifications:** if you turn on push notifications in the iPhone app, a token that lets us deliver them to your device.
+- **Purchases:** whether you have an active Pro plan. Apple handles payment; we never receive or store your card details.
+- **Technical logs:** basic records of requests to our servers, such as IP address, time and the page or action requested. We use them to keep the service secure and working.
+- **Feedback:** if you send us feedback from the app, what you write and your email address if you choose to include it.
 
 ## How we use it
 
-To provide the service: store and display your maintenance history, compute fuel
-economy and service-due reminders, send you notifications you've opted into, and
-manage your subscription and any household you share a garage with.
+To provide the service: to store and show your records, work out fuel economy and when service is due, send the notifications you've asked for, manage your Pro plan and any household you share, keep the service secure, and reply to you when you write to us. We don't use your data for anything else.
 
-## Third parties who process your data (subprocessors)
+## Sharing with a household
 
-- **Anthropic, PBC** — when you use the **Scan** feature, the photo you scan is
-  sent to Anthropic's Claude AI to read the numbers on it, and the extracted
-  values are returned to us. This happens **only** when you scan, and **only**
-  after you have granted explicit in-app consent. You can withdraw that consent
-  at any time in Settings, or never grant it and enter fill-ups by hand.
-  Anthropic's handling of API data is governed by their terms; they do not use
-  API inputs to train their models.
-- **RevenueCat** — processes subscription status on our behalf.
-- **[Hosting provider — Render]** — hosts the app and database.
-- **[Object storage — Cloudflare R2]** — stores your photos.
-- **[Email provider]** — delivers password-reset and verification emails.
-- **Apple / Google** — process your subscription payment; we never see card data.
+If you invite people to a household, they can see the vehicles and history you share with them, and depending on the role you give them they can add or change records. Nobody else using Domelight can see your data.
 
-## Where your data lives and how long we keep it
+## AI scanning
 
-Your data is stored on servers operated by our hosting and storage providers. We
-keep it while your account is active. When you delete your account (see below),
-we permanently delete your account and all associated vehicle history and
-photos.
+Scanning is optional. If you use it, the photo you scan is sent to **Anthropic, PBC**, a third-party AI provider, which reads the numbers on it and returns them to us. This happens only when you scan, and only after you have agreed to it in the app. You can turn scanning off at any time, or never turn it on and type your entries in.
 
-## Your choices and rights
+Under Anthropic's commercial terms, Anthropic may not train its models on content sent this way. Anthropic states that it deletes such content from its systems within 30 days, except where it needs to keep it longer to enforce its usage policies or comply with the law.
 
-- **Delete your account** any time in **Settings → Delete account**. This is
-  permanent and removes all your data.
-- **Export your data** from within the app (your full history, including
-  photos), free.
-- **Withdraw AI consent** in Settings; scanning stops sending photos to
-  Anthropic.
-- **Notifications** are opt-in and can be turned off in Settings or your OS.
+## Companies that help us run Domelight
 
-If you are in the EEA/UK (GDPR) or California (CCPA/CPRA), you have rights to
-access, correct, delete, and export your personal data, and to object to
-certain processing. The in-app delete and export cover most of these directly;
-for anything else, contact us at [support email].
+We share data only with the companies below, and only so they can provide their service to us.
+
+- **Akamai (Linode)** hosts our server, in the United States.
+- **Cloudflare** carries traffic between you and our server and helps protect it.
+- **Backblaze** stores encrypted backup copies. The backups are encrypted before they leave our equipment.
+- **Resend** delivers emails such as password resets, email verification and reminder emails.
+- **Anthropic** reads photos you choose to scan, as described above.
+- **Apple** processes Pro purchases and delivers push notifications to your iPhone.
+
+We may also disclose information if the law requires it, or to protect the rights and safety of our users and of Obed Works.
+
+## Where your data is kept, and for how long
+
+Your data is stored on our server in the United States. Encrypted backups are kept on equipment we control and with our backup provider. If you use Domelight from another country, your data is transferred to and stored in the United States.
+
+We keep your data for as long as your account is open. When you delete your account, we delete your account, vehicles, history and photos from our server. Copies can remain in encrypted backups for a limited time, until those backups expire. Technical logs are kept for a limited time.
+
+## Your choices
+
+- **Export your data.** You can download everything you've entered, including photos, at any time and at no cost: in Settings in the iPhone app, or on the Account page on the website.
+- **Delete your account.** In Settings in the iPhone app, or on the Account page on the website. Deletion is permanent.
+- **AI scanning.** Turn it on or off in Settings in the iPhone app, or on the Account page on the website.
+- **Notifications.** Choose which reminders we send in the same places. Push notifications can also be turned off in your iPhone's settings.
+
+Depending on where you live, including the European Economic Area, the United Kingdom and California, you may have legal rights to access, correct, delete and receive a copy of your personal data, and to object to or restrict certain uses of it. The export and delete tools above cover most of these directly. For anything else, or if you have a concern, write to servant@obedworks.com. You also have the right to complain to your local data protection authority.
+
+## Security
+
+We protect your data with encrypted connections, hashed passwords and encrypted backups, and we limit who can access our server. No system is perfectly secure, so we can't promise that nothing will ever go wrong. If something does and it affects your data, we will tell you.
 
 ## Children
 
-Garage is not directed at children under 13 (or the equivalent minimum age in
-your country) and we do not knowingly collect their data.
+Domelight is not directed at children under 13, or the minimum age in your country if it is higher, and we don't knowingly collect their data. If you believe a child has given us personal data, write to us and we will delete it.
 
 ## Changes
 
-We'll update this page and the "last updated" date when this policy changes.
+If we change this policy, we'll update this page and the date at the top. If a change is significant, we'll tell you in the app or by email.
 
 ## Contact
 
-[support email]
+Obed Works LLC. Email: servant@obedworks.com
 `;
