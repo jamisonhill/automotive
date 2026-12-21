@@ -1,0 +1,223 @@
+import { z } from "zod";
+
+/*
+ * Zod schemas for the JSON bodies of the mobile API (/api/v1/*).
+ *
+ * These sit alongside src/lib/validators.ts, which holds the FORM schemas the
+ * web server actions use. The two are deliberately separate:
+ *
+ *   - Form fields all arrive as strings ("on", "42", ""), so the form schemas
+ *     coerce. JSON already carries real numbers and booleans, so these schemas
+ *     are strict — a string where a number belongs is a 400, not a guess.
+ *   - In JSON an optional field may be left out OR sent as an explicit null.
+ *     Both mean "no value" here (see `nullable` below).
+ *
+ * The rules (required fields, minimums, "custom needs a label", "a reminder
+ * needs an interval") are the same ones the web forms enforce. On top of those
+ * the API adds upper bounds, matching the existing fuel/vehicle routes, so a
+ * garbage value can't overflow a 32-bit database integer and turn into a 500.
+ */
+
+// -----------------------------------------------------------------------------
+// Building blocks
+// -----------------------------------------------------------------------------
+
+/** Largest odometer / mileage value we accept (same cap as POST /vehicles). */
+const MAX_MILES = 5_000_000;
+/** Largest dollar amount on a single service entry. */
+const MAX_SERVICE_COST = 1_000_000;
+
+/**
+ * Make a field optional AND treat an explicit JSON null as "not sent".
+ * Swift's JSONEncoder (and many others) emit null for an empty optional, so
+ * the API must not reject it.
+ */
+function nullable<T extends z.ZodTypeAny>(schema: T) {
+  return z.preprocess((value) => (value === null ? undefined : value), schema.optional());
+}
+
+/** A boolean flag that falls back to `fallback` when omitted or null. */
+function flag(fallback: boolean) {
+  return z.preprocess((value) => (value === null ? undefined : value), z.boolean().default(fallback));
+}
+
+/**
+ * A date sent as an ISO 8601 string ("2026-03-01" or "2026-03-01T15:04:05Z").
+ * We insist on a string first: plain z.coerce.date() would happily turn null
+ * or `true` into a 1970 date, which is never what the caller meant.
+ */
+const isoDate = z
+  .string({ required_error: "A date is required.", invalid_type_error: "Dates must be ISO 8601 strings." })
+  .trim()
+  .min(1, "A date is required.")
+  .pipe(z.coerce.date({ errorMap: () => ({ message: "Invalid date." }) }));
+
+/** Optional free text: trimmed, and a blank string counts as "no value". */
+function optionalText(maxLength: number) {
+  return z.preprocess(
+    (value) => (value === null || (typeof value === "string" && value.trim() === "") ? undefined : value),
+    z.string().trim().max(maxLength).optional(),
+  );
+}
+
+const miles = z.number().int().min(0).max(MAX_MILES);
+const serviceCost = z.number().min(0).max(MAX_SERVICE_COST);
+
+// -----------------------------------------------------------------------------
+// Service entry — POST and PATCH share one body
+// -----------------------------------------------------------------------------
+export const serviceBodySchema = z
+  .object({
+    serviceType: z.string().trim().min(1, "Service type is required").max(60),
+    // Required when serviceType === "custom" — checked in superRefine below.
+    customLabel: optionalText(120),
+    performedAt: isoDate,
+    odometer: miles,
+    totalCost: nullable(serviceCost),
+    partsCost: nullable(serviceCost),
+    laborCost: nullable(serviceCost),
+    diy: flag(false),
+    shopName: optionalText(120),
+    notes: optionalText(5000),
+  })
+  .superRefine((value, ctx) => {
+    // Same rule (and message) as the web form: a "custom" row with no label
+    // would show up as just "Custom" with no clue what the work was.
+    if (value.serviceType === "custom" && !value.customLabel) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Custom label is required when service type is 'custom'.",
+        path: ["customLabel"],
+      });
+    }
+  });
+
+export type ServiceBody = z.infer<typeof serviceBodySchema>;
+
+// -----------------------------------------------------------------------------
+// Fuel entry — PATCH body. (POST keeps its own schema in the fuel route; it
+// also carries octane + clientId, which the edit body does not.)
+// -----------------------------------------------------------------------------
+export const fuelUpdateBodySchema = z.object({
+  filledAt: isoDate,
+  odometer: miles,
+  gallons: z.number().positive().max(500),
+  pricePerGallon: nullable(z.number().positive().max(100)),
+  totalCost: nullable(z.number().positive().max(10_000)),
+  station: optionalText(120),
+  partialFill: flag(false),
+  missedFill: flag(false),
+  notes: optionalText(1000),
+});
+
+export type FuelUpdateBody = z.infer<typeof fuelUpdateBodySchema>;
+
+// -----------------------------------------------------------------------------
+// Reminder — POST and PATCH share one body
+// -----------------------------------------------------------------------------
+export const reminderBodySchema = z
+  .object({
+    label: z.string().trim().min(1, "Label is required").max(120),
+    serviceType: optionalText(60),
+    intervalMiles: nullable(z.number().int().min(1).max(MAX_MILES)),
+    intervalMonths: nullable(z.number().int().min(1).max(1200)),
+    lastDoneMiles: nullable(miles),
+    lastDoneAt: nullable(isoDate),
+    isActive: flag(true),
+    notes: optionalText(5000),
+  })
+  .superRefine((value, ctx) => {
+    // A reminder with no interval has no due-date math — same rule and
+    // message as the web form.
+    if (value.intervalMiles == null && value.intervalMonths == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Set at least one interval (miles or months).",
+        path: ["intervalMiles"],
+      });
+    }
+  });
+
+export type ReminderBody = z.infer<typeof reminderBodySchema>;
+
+/** POST .../reminders/:id/complete — both fields optional. */
+export const reminderCompleteBodySchema = z.object({
+  doneAt: nullable(isoDate),
+  miles: nullable(miles),
+});
+
+// -----------------------------------------------------------------------------
+// Manual odometer reading
+// -----------------------------------------------------------------------------
+export const odometerBodySchema = z.object({
+  miles,
+  recordedAt: nullable(isoDate),
+});
+
+// -----------------------------------------------------------------------------
+// Vehicle edit — only the five fields the mobile edit screen shows
+// -----------------------------------------------------------------------------
+export const vehicleUpdateBodySchema = z.object({
+  // Empty string or null clears the nickname / trim (optionalText maps both
+  // to undefined, and the route stores undefined as null).
+  nickname: optionalText(60),
+  year: z.number().int().min(1900).max(2100),
+  make: z.string().trim().min(1, "Make is required").max(60),
+  model: z.string().trim().min(1, "Model is required").max(60),
+  trim: optionalText(60),
+});
+
+// -----------------------------------------------------------------------------
+// Request helpers shared by the routes
+// -----------------------------------------------------------------------------
+
+/** The API's error envelope: `{ ok: false, message }` with the given status. */
+export function apiError(message: string, status: 400 | 404): Response {
+  return Response.json({ ok: false, message }, { status });
+}
+
+/**
+ * Read the request body as JSON and validate it against `schema`.
+ *
+ * Returns the parsed data, or a ready-to-return 400 Response. Callers use the
+ * same "instanceof Response" check as apiAuth():
+ *
+ *   const body = await parseJsonBody(req, serviceBodySchema);
+ *   if (body instanceof Response) return body;
+ *
+ * What can go wrong: the body isn't JSON at all (empty, truncated, HTML from a
+ * proxy) → "Invalid request."; or it is JSON but breaks a rule → the first
+ * zod issue, prefixed with the field name so the client developer can tell
+ * WHICH field was wrong ("odometer: Expected number, received string").
+ *
+ * `allowEmpty` is for endpoints whose body is entirely optional (reminder
+ * "complete"): a missing body is treated as `{}` instead of an error.
+ */
+export async function parseJsonBody<Schema extends z.ZodTypeAny>(
+  req: Request,
+  schema: Schema,
+  options: { allowEmpty?: boolean } = {},
+): Promise<z.infer<Schema> | Response> {
+  let raw: unknown;
+  try {
+    const text = await req.text();
+    raw = text.trim() === "" && options.allowEmpty ? {} : JSON.parse(text);
+  } catch {
+    return apiError("Invalid request.", 400);
+  }
+
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    // Our own superRefine messages already read as full sentences; zod's
+    // built-in ones ("Required") need the field name to be useful.
+    const field = issue?.path.join(".");
+    const message = !issue
+      ? "Invalid request."
+      : issue.code === z.ZodIssueCode.custom || !field
+        ? issue.message
+        : `${field}: ${issue.message}`;
+    return apiError(message, 400);
+  }
+  return parsed.data;
+}

@@ -1,5 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
+import { unlink } from "node:fs/promises";
+import path from "node:path";
 
+import { receiptDir } from "@/lib/config";
 import { storage } from "@/lib/storage";
 
 /*
@@ -69,4 +72,22 @@ export function isSafeReceiptFilename(name: string): boolean {
     return false;
   }
   return /^[a-f0-9]{16}-[a-f0-9]{8}\.(jpg|png|webp|heic|heif|pdf)$/i.test(name);
+}
+
+/**
+ * Best-effort delete of a previously uploaded receipt. Logs and swallows
+ * errors so a missing file doesn't block the user from updating or deleting
+ * an entry. Shared by the web service actions and the mobile API's
+ * DELETE /api/v1/vehicles/:vehicleId/service/:entryId.
+ */
+export async function deleteReceiptFile(filename: string | null): Promise<void> {
+  if (!filename) return;
+  try {
+    await unlink(path.join(receiptDir(), filename));
+  } catch (err) {
+    // ENOENT is fine — the file might already have been deleted manually.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("Failed to delete receipt file:", err);
+    }
+  }
 }

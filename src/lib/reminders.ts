@@ -158,3 +158,38 @@ export function urgencySortKey(c: ReminderComputed): number {
   if (m != null) return m / 10 + 10000;
   return Number.POSITIVE_INFINITY;
 }
+
+/**
+ * Ordering weight for a status: higher = more pressing. Shared by every API
+ * route that sorts or picks reminders so "worst first" means the same thing
+ * on the garage card, the vehicle-detail screen, and the reminders list.
+ */
+export const REMINDER_STATUS_RANK: Record<ReminderStatus, number> = {
+  overdue: 3,
+  due_soon: 2,
+  ok: 1,
+  no_data: 0,
+};
+
+/**
+ * Human-friendly "in 320 mi" / "overdue by 14 d" line for a reminder, built
+ * from the remainders computeReminderStatus() returns. Lives here (rather
+ * than in each API route) so the mobile garage card, vehicle detail, and
+ * reminders list can never show different text for the same reminder.
+ *
+ * Picks whichever dimension is more pressing; miles win a tie-break when
+ * they'd run out sooner at a rough 30 mi/day pace. Returns "due" when
+ * neither dimension is computable (status "no_data").
+ */
+export function reminderDetail(
+  milesRemaining: number | null,
+  daysRemaining: number | null
+): string {
+  if (milesRemaining != null && milesRemaining < 0) return `overdue by ${Math.abs(milesRemaining)} mi`;
+  if (daysRemaining != null && daysRemaining < 0) return `overdue by ${Math.abs(daysRemaining)} d`;
+  if (milesRemaining != null && (daysRemaining == null || milesRemaining < daysRemaining * 30)) {
+    return `in ${milesRemaining} mi`;
+  }
+  if (daysRemaining != null) return `in ${daysRemaining} d`;
+  return "due";
+}

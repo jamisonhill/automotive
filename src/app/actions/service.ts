@@ -1,16 +1,12 @@
 "use server";
 
-import { unlink } from "node:fs/promises";
-import path from "node:path";
-
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { receiptDir } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
-import { saveReceiptUpload } from "@/lib/receipts";
+import { deleteReceiptFile, saveReceiptUpload } from "@/lib/receipts";
 import { advanceMatchingReminders } from "@/lib/reminder-advance";
 import { formDataToObject, serviceSchema } from "@/lib/validators";
 
@@ -39,22 +35,6 @@ function extractReceiptFile(formData: FormData): File | null {
   const f = formData.get("receipt");
   if (!(f instanceof File) || f.size === 0) return null;
   return f;
-}
-
-/**
- * Best-effort delete of a previously uploaded receipt. Logs and swallows
- * errors so a missing file doesn't block the user from updating an entry.
- */
-async function deleteReceiptFile(filename: string | null) {
-  if (!filename) return;
-  try {
-    await unlink(path.join(receiptDir(), filename));
-  } catch (err) {
-    // ENOENT is fine — the file might already have been deleted manually.
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      console.error("Failed to delete receipt file:", err);
-    }
-  }
 }
 
 // -----------------------------------------------------------------------------
