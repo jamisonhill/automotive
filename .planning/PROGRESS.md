@@ -49,6 +49,11 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
       export download, the scan consent step
 - [ ] Web pump scan has no monthly quota or rate limit (the mobile route has both)
 - [ ] `deletePhoto` removes the row but leaves the file; `deleteReceiptFile` bypasses the storage layer
+- [x] **Deployed 2026-12-20** to owl-host-1 (image `sha256:dfafe373…`): database
+      baselined + 9 migrations, 2 founders, live at domelight.obedworks.com and
+      garage.obedworks.com. Pre-cutover backup in /root/predeploy on the server
+- [ ] After Resend works: `ssh owl-host-1 systemctl enable --now owl-automotive-sweep.timer`
+      (installed, deliberately not enabled — with log-only email the first reminders
+      would be marked sent without reaching anyone)
 - [ ] Resend: create the account, verify obedworks.com, put the key in the server's .env
       (`docs/OWL-CUTOVER-RUNBOOK.md` §0) — until then emails are only logged
-- [ ] Merge to `main` and run the cutover runbook
