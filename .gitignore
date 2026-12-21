@@ -42,3 +42,6 @@ src/generated/
 
 # Local throwaway dev database/data used when running the app from a worktree
 .scratch/
+
+# Local scratch database and uploads used by the check scripts
+.scratch/
