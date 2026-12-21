@@ -1,6 +1,6 @@
 # Resume — Automotive (garage-app)
 
-**Paused:** 2026-12-20 · **Reason:** Domelight release deployed and sending email
+**Paused:** 2026-12-21 · **Reason:** purchases endpoint merged, not deployed
 **Phase/Task:** Post-deploy follow-ups
 **Tree:** clean · **Branch:** `main`
 
@@ -12,7 +12,9 @@
 - `feat/auth-reset-verify` is merged; work continues on `main` (branch per change).
 
 ## Next action
-1. Open items in `.planning/PROGRESS.md` (check the web on a real iPhone first).
+1. Deploy `main` to owl-host-1 when Jamison says so: it adds the StorePurchase table
+   (one migration) and `/api/v1/purchases/sync`. Steps as in `docs/OWL-CUTOVER-RUNBOOK.md`.
+2. Open items in `.planning/PROGRESS.md` (check the web on a real iPhone first).
 
 ## Gotchas
 - A push to `main` does not deploy. Follow the Deploy section of the README.

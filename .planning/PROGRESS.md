@@ -54,3 +54,8 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
       garage.obedworks.com. Pre-cutover backup in /root/predeploy on the server
 - [x] Resend configured on the server (2026-12-20): a password reset and a reminder
       email were delivered; `owl-automotive-sweep.timer` enabled
+- [x] App Store purchases: receipt verification, StorePurchase table, `/api/v1/purchases/sync`
+      (`scripts/check-purchases.mjs`, 41 checks). Merged 2026-12-21, NOT deployed
+- [ ] App Store Server Notifications webhook (renewals / refunds without the app open)
+- [ ] Remove the unused RevenueCat webhook, `src/lib/revenuecat.ts` and `User.revenueCatId`
+

@@ -95,6 +95,40 @@ model User {
   memberships     HouseholdMembership[]
   vehicleShares   VehicleShare[]
   sentInvites     Invite[]              @relation("InviteCreator")
+
+  // Purchases made in the iPhone app (App Store), verified by the server.
+  storePurchases StorePurchase[]
+}
+
+// -----------------------------------------------------------------------------
+// StorePurchase — one App Store purchase (a subscription or the one-time
+// lifetime unlock) that the server has verified really came from Apple.
+//
+// One row per `originalTransactionId`, which Apple keeps the same across every
+// renewal of a subscription. The unique constraint means a purchase belongs to
+// exactly one account: the same Apple receipt can't unlock Pro on a second one.
+// User.plan / planExpiresAt are recomputed from these rows (lib/app-store/purchases.ts).
+// Deleting the account deletes the rows (it does not cancel anything at Apple).
+// -----------------------------------------------------------------------------
+model StorePurchase {
+  id                    String    @id @default(cuid())
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  originalTransactionId String    @unique
+  productId             String
+  // 'Production' | 'Sandbox' (TestFlight, App Review) | 'Xcode' (local dev only)
+  environment           String
+  // Date of the most recent transaction seen for this purchase. An older
+  // receipt arriving late never overwrites newer state.
+  purchasedAt           DateTime
+  // End of the paid period. null = no expiry (lifetime).
+  expiresAt             DateTime?
+  // Set when Apple refunded or revoked it.
+  revokedAt             DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
 }
 
 // -----------------------------------------------------------------------------
