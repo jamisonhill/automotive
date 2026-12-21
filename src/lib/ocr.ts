@@ -79,6 +79,22 @@ export async function pumpOcr(
   imageBase64: string,
   mediaType: "image/jpeg" | "image/png" | "image/webp"
 ): Promise<PumpOcrResult> {
+  // Development and automated checks: OCR_TRANSPORT=stub answers with a fixed,
+  // plausible reading instead of sending the photo to Anthropic (the same idea
+  // as PUSH_TRANSPORT=stub for notifications). It lets the scan flow be tested
+  // end to end with no API key, no cost, and no image leaving the machine.
+  // Never set this in production: every scan would "read" the same numbers.
+  if (process.env.OCR_TRANSPORT === "stub") {
+    return {
+      gallons: 12.345,
+      pricePerGallon: 3.459,
+      totalCost: 42.7,
+      octane: 87,
+      station: "Stub Station",
+      uncertain: null,
+    };
+  }
+
   const client = getAnthropic();
 
   const response = await client.messages.create({
