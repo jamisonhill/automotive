@@ -1,39 +1,27 @@
+import { deleteAccount } from "@/lib/account";
 import { apiAuth } from "@/lib/api-auth";
-import { prisma } from "@/lib/db";
 
 /**
  * DELETE /api/v1/account — permanently delete the signed-in user and everything
  * they own. Apple 5.1.1(v) REQUIRES account deletion reachable in-app, not just
- * via support. Cascade deletes remove vehicles + all history, tokens, devices,
- * households they own, entitlements, etc. (every relation is onDelete: Cascade).
+ * via support.
  *
- * The user's uploaded photos on disk/R2 are left for the orphan reaper — the DB
- * rows are gone, so they're unreferenced. Gated (Bearer or cookie).
+ * The work is in deleteAccount() (src/lib/account.ts), shared with the web
+ * /account page: the database rows cascade away AND the person's uploaded
+ * photos and receipts are removed from storage. Gated (Bearer or cookie).
+ *
+ * Responses:
+ *   200 { ok: true }
+ *   409 { ok: false, code: "owns_shared_household", message } — they own a
+ *       household other people share; transfer or delete it first.
  */
 export async function DELETE(): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
 
-  // If they own a household with other members, block until they transfer or
-  // delete it — never silently orphan other people's access (A.4 rule).
-  const ownedWithMembers = await prisma.household.findFirst({
-    where: {
-      ownerUserId: auth.userId,
-      memberships: { some: { userId: { not: auth.userId } } },
-    },
-    select: { id: true, name: true },
-  });
-  if (ownedWithMembers) {
-    return Response.json(
-      {
-        ok: false,
-        code: "owns_shared_household",
-        message: `Transfer or delete "${ownedWithMembers.name}" before deleting your account — others share it.`,
-      },
-      { status: 409 },
-    );
+  const result = await deleteAccount(auth.userId);
+  if (!result.ok) {
+    return Response.json(result, { status: 409 });
   }
-
-  await prisma.user.delete({ where: { id: auth.userId } });
   return Response.json({ ok: true });
 }
