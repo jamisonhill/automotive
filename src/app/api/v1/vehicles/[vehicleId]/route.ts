@@ -1,7 +1,8 @@
 import { resolveVehicleAccess } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
+import { parseJsonBody, vehicleUpdateBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { computeReminderStatus } from "@/lib/reminders";
+import { computeReminderStatus, REMINDER_STATUS_RANK, reminderDetail } from "@/lib/reminders";
 import { buildTimeline } from "@/lib/timeline";
 
 /**
@@ -39,7 +40,7 @@ export async function GET(
 
   // Every active reminder with its status, worst-first, so the detail screen can
   // list them all (the summary card only shows the single most-pressing one).
-  const rank = { overdue: 3, due_soon: 2, ok: 1, no_data: 0 } as const;
+  const rank = REMINDER_STATUS_RANK;
   const reminders = vehicle.reminders
     .map((r) => {
       const computed = computeReminderStatus(r, [], currentMiles, now);
@@ -47,7 +48,7 @@ export async function GET(
         id: r.id,
         label: r.label,
         status: computed.status,
-        detail: detailFor(computed.milesRemaining, computed.daysRemaining),
+        detail: reminderDetail(computed.milesRemaining, computed.daysRemaining),
       };
     })
     .sort((a, b) => rank[b.status] - rank[a.status]);
@@ -71,13 +72,65 @@ export async function GET(
   });
 }
 
-/** Human-friendly "in 320 mi" / "overdue by 2 wks" — matches the list route. */
-function detailFor(milesRemaining: number | null, daysRemaining: number | null): string {
-  if (milesRemaining != null && milesRemaining < 0) return `overdue by ${Math.abs(milesRemaining)} mi`;
-  if (daysRemaining != null && daysRemaining < 0) return `overdue by ${Math.abs(daysRemaining)} d`;
-  if (milesRemaining != null && (daysRemaining == null || milesRemaining < daysRemaining * 30)) {
-    return `in ${milesRemaining} mi`;
-  }
-  if (daysRemaining != null) return `in ${daysRemaining} d`;
-  return "due";
+/**
+ * PATCH /api/v1/vehicles/:vehicleId → edit the vehicle's basic identity
+ * (nickname, year, make, model, trim). OWNER only — a member or viewer gets
+ * the same 404 a stranger does, matching the web updateVehicle action.
+ *
+ * Only these five columns are written. Everything else on the vehicle (VIN,
+ * plate, purchase info, photo, notes…) is untouched; those are edited on the
+ * web. An empty string or null for nickname/trim clears it.
+ */
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ vehicleId: string }> },
+): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const { vehicleId } = await params;
+
+  const access = await resolveVehicleAccess(auth.userId, vehicleId);
+  if (!access || access.role !== "owner") return new Response("Not found", { status: 404 });
+
+  const input = await parseJsonBody(req, vehicleUpdateBodySchema);
+  if (input instanceof Response) return input;
+
+  await prisma.vehicle.update({
+    where: { id: vehicleId },
+    data: {
+      nickname: input.nickname ?? null,
+      year: input.year,
+      make: input.make,
+      model: input.model,
+      trim: input.trim ?? null,
+    },
+  });
+
+  return Response.json({ ok: true });
+}
+
+/**
+ * DELETE /api/v1/vehicles/:vehicleId → ARCHIVE the vehicle. OWNER only.
+ *
+ * Despite the HTTP verb, nothing is deleted: this flips `isActive` to false,
+ * exactly like the web archiveVehicle action, so every fill-up, service
+ * entry, reminder and photo is kept. Archived vehicles drop out of every
+ * access check (accessibleVehicleWhere / resolveVehicleAccess both require
+ * isActive), which is why the garage list, the timeline, and this vehicle's
+ * own routes stop returning it — a second DELETE is therefore a 404.
+ */
+export async function DELETE(
+  _req: Request,
+  { params }: { params: Promise<{ vehicleId: string }> },
+): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const { vehicleId } = await params;
+
+  const access = await resolveVehicleAccess(auth.userId, vehicleId);
+  if (!access || access.role !== "owner") return new Response("Not found", { status: 404 });
+
+  await prisma.vehicle.update({ where: { id: vehicleId }, data: { isActive: false } });
+
+  return Response.json({ ok: true });
 }

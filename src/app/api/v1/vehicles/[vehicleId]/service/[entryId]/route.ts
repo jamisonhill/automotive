@@ -1,0 +1,147 @@
+import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
+import { apiAuth } from "@/lib/api-auth";
+import { apiError, parseJsonBody, serviceBodySchema } from "@/lib/api-validators";
+import { prisma } from "@/lib/db";
+import { deleteReceiptFile } from "@/lib/receipts";
+import { advanceMatchingReminders } from "@/lib/reminder-advance";
+import { getServiceTypeById, serviceLabel } from "@/lib/service-types";
+
+/*
+ * /api/v1/vehicles/:vehicleId/service/:entryId — read, edit, delete one
+ * service entry. Mirrors the web updateServiceEntry / deleteServiceEntry
+ * actions in src/app/actions/service.ts.
+ *
+ * Two different 404s on purpose:
+ *   - no access to the vehicle → plain "Not found" (identical to a vehicle
+ *     that doesn't exist, so existence never leaks);
+ *   - vehicle is fine but the entry id is unknown, or belongs to a DIFFERENT
+ *     vehicle → `{ ok: false, message }`.
+ */
+
+type RouteContext = { params: Promise<{ vehicleId: string; entryId: string }> };
+
+const ENTRY_NOT_FOUND = "Service entry not found.";
+
+/** GET → `{ entry }` for the edit screen. Any role can read. */
+export async function GET(_req: Request, { params }: RouteContext): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const { vehicleId, entryId } = await params;
+
+  const access = await resolveVehicleAccess(auth.userId, vehicleId);
+  if (!access) return new Response("Not found", { status: 404 });
+
+  // Filtering on vehicleId as well as id is the cross-vehicle guard: an entry
+  // id from someone else's vehicle simply isn't found.
+  const entry = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
+  if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
+
+  return Response.json({
+    entry: {
+      id: entry.id,
+      serviceType: entry.serviceType,
+      // Human label: the catalog label, or what the user typed for "custom".
+      label: serviceLabel(entry.serviceType, entry.customLabel),
+      category: entry.category,
+      customLabel: entry.customLabel,
+      performedAt: entry.performedAt.toISOString(),
+      odometer: entry.odometer,
+      totalCost: entry.totalCost,
+      partsCost: entry.partsCost,
+      laborCost: entry.laborCost,
+      diy: entry.diy,
+      shopName: entry.shopName,
+      notes: entry.notes,
+    },
+  });
+}
+
+/**
+ * PATCH → edit the entry. Member+. The body is the same as POST and REPLACES
+ * the fields it carries (an omitted/null optional field clears that value).
+ * Everything the mobile body does NOT carry — receipt, part brand/number,
+ * warranty, oil details, symptoms/diagnosis, linked issue — is left untouched.
+ */
+export async function PATCH(req: Request, { params }: RouteContext): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const { vehicleId, entryId } = await params;
+
+  const access = await resolveVehicleAccess(auth.userId, vehicleId);
+  if (!access || !roleAtLeast(access.role, "member")) {
+    return new Response("Not found", { status: 404 });
+  }
+
+  const input = await parseJsonBody(req, serviceBodySchema);
+  if (input instanceof Response) return input;
+
+  const original = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
+  if (!original) return apiError(ENTRY_NOT_FOUND, 404);
+
+  // The client doesn't send a category. If the service type didn't change,
+  // keep the stored category (the web form lets the user pick one that
+  // differs from the catalog default — don't silently undo that). If the type
+  // DID change, take the new type's catalog category.
+  const category =
+    input.serviceType === original.serviceType
+      ? original.category
+      : getServiceTypeById(input.serviceType)?.category ?? "routine";
+
+  await prisma.serviceEntry.update({
+    where: { id: entryId },
+    data: {
+      category,
+      serviceType: input.serviceType,
+      customLabel: input.serviceType === "custom" ? input.customLabel ?? null : null,
+      performedAt: input.performedAt,
+      odometer: input.odometer,
+      partsCost: input.partsCost ?? null,
+      laborCost: input.laborCost ?? null,
+      totalCost: input.totalCost ?? null,
+      diy: input.diy,
+      shopName: input.shopName ?? null,
+      notes: input.notes ?? null,
+    },
+  });
+
+  // Keep the linked odometer reading in step with the new date/mileage.
+  await prisma.odometerReading.updateMany({
+    where: { sourceId: entryId, source: "service" },
+    data: { miles: input.odometer, recordedAt: input.performedAt },
+  });
+
+  // Forward-only reminder advance, exactly like the web. Known limitation
+  // (shared with the web): lowering the mileage or changing the service type
+  // does not roll a previously advanced reminder back.
+  await advanceMatchingReminders(vehicleId, input.serviceType, input.odometer, input.performedAt);
+
+  return Response.json({ ok: true });
+}
+
+/**
+ * DELETE → remove the entry, its odometer reading, and its receipt file.
+ * Member+. Like the web, deleting does not roll back a reminder that this
+ * entry advanced.
+ */
+export async function DELETE(_req: Request, { params }: RouteContext): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const { vehicleId, entryId } = await params;
+
+  const access = await resolveVehicleAccess(auth.userId, vehicleId);
+  if (!access || !roleAtLeast(access.role, "member")) {
+    return new Response("Not found", { status: 404 });
+  }
+
+  const entry = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
+  if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
+
+  // Drop the linked odometer reading so we don't leave a dangling row.
+  await prisma.odometerReading.deleteMany({ where: { sourceId: entryId, source: "service" } });
+  await prisma.serviceEntry.delete({ where: { id: entryId } });
+
+  // Best-effort: remove the receipt file from disk (never throws).
+  await deleteReceiptFile(entry.receiptPath);
+
+  return Response.json({ ok: true });
+}
