@@ -59,10 +59,18 @@ export async function runReminderSweep(now: Date = new Date()): Promise<SweepRes
   });
 
   for (const user of users) {
+    // The user's notification settings. No row yet = the defaults, all on
+    // (see lib/notifications/preferences.ts).
     const prefs = user.notificationPreference;
-    // Default to on when no preference row exists yet.
+    // remindersEnabled = false → nothing at all for this user, on any channel
+    // (that includes the "update your mileage" prompt, which only exists to
+    // make reminders work). digestMode "off" means the same thing.
     if (prefs && (!prefs.remindersEnabled || prefs.digestMode === "off")) continue;
+    // The two channels are switched independently:
+    //   emailEnabled = false → no reminder email
+    //   pushEnabled  = false → no push to their devices
     const emailEnabled = prefs?.emailEnabled ?? true;
+    const pushEnabled = prefs?.pushEnabled ?? true;
 
     result.usersScanned += 1;
 
@@ -173,6 +181,7 @@ export async function runReminderSweep(now: Date = new Date()): Promise<SweepRes
           body,
           deepLink,
           email: emailEnabled ? user.email : null,
+          pushEnabled,
         });
         if (sent) result.notificationsSent += 1;
       }
@@ -194,6 +203,7 @@ export async function runReminderSweep(now: Date = new Date()): Promise<SweepRes
           body: "We can't tell if service is due without a recent odometer reading. Tap to add one.",
           deepLink: `garage://vehicles/${vehicle.id}/odometer`,
           email: emailEnabled ? user.email : null,
+          pushEnabled,
         });
         if (sent) result.odometerPrompts += 1;
       }
@@ -219,15 +229,21 @@ async function deliverOnce(params: {
   title: string;
   body: string;
   deepLink: string;
+  /** Where to email it, or null when the user has reminder emails off. */
   email: string | null;
+  /** False when the user has push notifications off. */
+  pushEnabled: boolean;
 }): Promise<boolean> {
   // Email channel (works today). Push is added the same way once devices exist.
   // How many active devices could receive a push. Combined with the email
   // address, this tells us whether there's ANY channel — if not, skip entirely
   // so the occurrence stays un-locked for a later sweep once a channel exists.
-  const deviceCount = await prisma.device.count({
-    where: { userId: params.userId, disabledAt: null },
-  });
+  // With push switched off we treat the user as having no devices at all.
+  const deviceCount = params.pushEnabled
+    ? await prisma.device.count({
+        where: { userId: params.userId, disabledAt: null },
+      })
+    : 0;
   if (!params.email && deviceCount === 0) return false;
 
   // Occurrence lock: insert the log row FIRST, keyed on the "email" channel as
@@ -258,11 +274,19 @@ async function deliverOnce(params: {
   // failure is logged but the row stays (it prevents a retry storm); for
   // reminders "sent intent recorded" is the important guarantee.
   if (params.email) {
-    await sendEmailNotification({
-      to: params.email,
-      title: params.title,
-      body: params.body,
-    });
+    try {
+      await sendEmailNotification({
+        to: params.email,
+        title: params.title,
+        body: params.body,
+      });
+    } catch (err) {
+      // The email provider refused or was unreachable. Log it and carry on:
+      // one failed send must not abort the sweep for every other user, and
+      // the log row above already stops us hammering the provider with
+      // retries for this occurrence.
+      console.error("[reminder-sweep] email send failed:", err);
+    }
   }
 
   // Push to every active device the user has registered (real Expo transport
