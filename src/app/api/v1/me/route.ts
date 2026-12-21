@@ -9,7 +9,10 @@ export async function GET(): Promise<Response> {
 
   const user = await prisma.user.findUnique({
     where: { id: auth.userId },
-    select: { id: true, email: true, displayName: true, emailVerifiedAt: true, aiConsentAt: true },
+    select: {
+      id: true, email: true, displayName: true, emailVerifiedAt: true, aiConsentAt: true,
+      planSource: true, planExpiresAt: true, isFounder: true,
+    },
   });
   if (!user) return Response.json({ ok: false, message: "Not found." }, { status: 404 });
 
@@ -22,5 +25,12 @@ export async function GET(): Promise<Response> {
     // Whether the user has consented to sending photos to Anthropic for OCR.
     aiConsent: user.aiConsentAt != null,
     plan,
+    // Where the person's OWN plan comes from, so the app can word its plan
+    // row: 'store' (bought in the app), 'grandfathered' (founder), 'manual',
+    // or 'none'. `plan` above can still be "pro" with source 'none' when a
+    // household owner's Pro covers them.
+    planSource: user.isFounder ? "grandfathered" : user.planSource,
+    // End of the current paid period; null for lifetime, founders and free.
+    planExpiresAt: user.isFounder ? null : user.planExpiresAt,
   });
 }
