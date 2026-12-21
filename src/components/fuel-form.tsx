@@ -1,10 +1,12 @@
 "use client";
 
-import { Camera, Loader2 } from "lucide-react";
-import { useState, useTransition } from "react";
+import { Camera, Loader2, TriangleAlert } from "lucide-react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 
+import { grantAiConsentAction } from "@/app/actions/account";
 import { extractPumpData } from "@/app/actions/fuel";
 import { ActionForm, FieldError } from "@/components/action-form";
+import { AiScanExplanation } from "@/components/ai-scan-explanation";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -19,6 +21,11 @@ import { cn } from "@/lib/utils";
  *     the other two as the user types.
  *   - The "Snap pump" flow opens the camera, resizes, calls the OCR action,
  *     and prefills the fields without a page reload.
+ *   - Before the FIRST scan it shows a consent step: scanning sends the photo
+ *     to Anthropic (a third-party AI provider), which needs the person's
+ *     explicit OK. The photo they just took is held in this component — not
+ *     sent anywhere — until they tap "Allow scanning"; "Not now" discards it.
+ *     (The server enforces the same rule, so this step can't be bypassed.)
  *
  * The "Save" submission still uses a server action via <ActionForm>.
  */
@@ -40,6 +47,12 @@ interface FuelFormProps {
   action: FormAction;
   defaults?: FuelDefaults;
   submitLabel: string;
+  /**
+   * Has this person already agreed to photos being sent to Anthropic for
+   * scanning? Read on the server by the page. When false, the first scan
+   * shows the consent step.
+   */
+  aiConsent: boolean;
 }
 
 // Format a Date for <input type="datetime-local"> (yyyy-mm-ddThh:mm, local).
@@ -51,7 +64,12 @@ function dateTimeInputValue(d: Date | null | undefined): string {
   )}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
+export function FuelForm({
+  action,
+  defaults,
+  submitLabel,
+  aiConsent,
+}: FuelFormProps) {
   // SSR-stable seed for the datetime field: empty for new entries, the
   // persisted value for edits. We avoid `new Date()` here because it
   // produces different values during SSR vs. hydration, which aborts
@@ -83,6 +101,25 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
   const [ocrNote, setOcrNote] = useState<string | null>(null);
   const [isOcr, startOcr] = useTransition();
 
+  // --- AI-scan consent -------------------------------------------------------
+  // Starts from what the server told us and flips to true once granted here.
+  const [hasConsent, setHasConsent] = useState(aiConsent);
+  // A photo the person picked while consent was still missing. It waits here,
+  // in the browser only, until they answer the consent step.
+  const [photoAwaitingConsent, setPhotoAwaitingConsent] = useState<File | null>(
+    null
+  );
+  // Shown after "Not now" so the tap visibly did something.
+  const [scanDeclined, setScanDeclined] = useState(false);
+  const consentPanelRef = useRef<HTMLDivElement>(null);
+  const consentTitleId = useId();
+
+  // When the consent step appears, move focus to it so keyboard and screen
+  // reader users land on the question instead of staying on a hidden button.
+  useEffect(() => {
+    if (photoAwaitingConsent) consentPanelRef.current?.focus();
+  }, [photoAwaitingConsent]);
+
   /**
    * Try to fill in the missing field of {gallons, totalCost, pricePerGallon}
    * from the other two. Called on each blur — the user can override any
@@ -112,9 +149,9 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
   /**
    * After the user takes a photo:
    *   1. Set "When" to now (the photo timestamp = fill timestamp)
-   *   2. Resize on-device to ~1280px JPEG (faster upload, cheaper OCR)
-   *   3. Send to Claude vision via the extractPumpData server action
-   *   4. Prefill fields from whatever Claude returns
+   *   2. If they haven't agreed to AI scanning yet, hold the photo and show
+   *      the consent step instead of sending anything
+   *   3. Otherwise scan it (see scanPhoto)
    */
   function onPhotoSelected(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -124,46 +161,98 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
 
     // Photo accept = fill timestamp. Still editable.
     setFilledAt(dateTimeInputValue(new Date()));
+    setOcrError(null);
+    setOcrNote(null);
+    setScanDeclined(false);
 
+    if (!hasConsent) {
+      setPhotoAwaitingConsent(file);
+      return;
+    }
+    startOcr(() => scanPhoto(file));
+  }
+
+  /**
+   * "Allow scanning" in the consent step: record consent on the server, then
+   * carry on with the scan the person asked for.
+   *
+   * What could go wrong: saving the consent fails (offline, session expired).
+   * We say so and keep the photo waiting, so they can simply tap again.
+   */
+  function allowScanning() {
+    const file = photoAwaitingConsent;
+    if (!file) return;
     startOcr(async () => {
-      setOcrError(null);
-      setOcrNote(null);
       try {
-        const resized = await resizeImageForOcr(file);
-        const fd = new FormData();
-        fd.append("photo", resized, "pump.jpg");
+        await grantAiConsentAction();
+      } catch {
+        setOcrError("Couldn't save your choice. Check your connection and try again.");
+        return;
+      }
+      setHasConsent(true);
+      setPhotoAwaitingConsent(null);
+      await scanPhoto(file);
+    });
+  }
 
-        const result = await extractPumpData(fd);
-        if (!result.ok) {
-          setOcrError(result.error);
+  /** "Not now": throw the held photo away. Nothing was sent. */
+  function declineScanning() {
+    setPhotoAwaitingConsent(null);
+    setScanDeclined(true);
+  }
+
+  /**
+   * Scan one photo and prefill the form from the result:
+   *   1. Resize on-device to ~1280px JPEG (faster upload, cheaper OCR)
+   *   2. Send to Claude vision via the extractPumpData server action
+   *   3. Prefill fields from whatever Claude returns
+   */
+  async function scanPhoto(file: File) {
+    setOcrError(null);
+    setOcrNote(null);
+    try {
+      const resized = await resizeImageForOcr(file);
+      const fd = new FormData();
+      fd.append("photo", resized, "pump.jpg");
+
+      const result = await extractPumpData(fd);
+      if (!result.ok) {
+        if (result.code === "ai_consent_required") {
+          // The server says consent is missing even though we thought we
+          // had it (for example it was switched off on the Account page in
+          // another tab). Nothing was sent — ask again, keeping the photo.
+          setHasConsent(false);
+          setPhotoAwaitingConsent(file);
           return;
         }
-        const d = result.data;
-        if (d.gallons != null) setGallons(String(d.gallons));
-        if (d.totalCost != null) setTotalCost(String(d.totalCost));
-
-        // Derive $/gallon from total/gallons when the rate isn't visible
-        // on the pump display (common on receipts where ppg is out of frame).
-        let derivedPpg: number | null = d.pricePerGallon;
-        if (
-          derivedPpg == null &&
-          d.totalCost != null &&
-          d.gallons != null &&
-          d.gallons > 0
-        ) {
-          derivedPpg = d.totalCost / d.gallons;
-        }
-        if (derivedPpg != null) setPricePerGallon(derivedPpg.toFixed(3));
-
-        if (d.octane != null) setOctane(String(d.octane));
-        if (d.station) setStation(d.station);
-        if (d.uncertain) setOcrNote(d.uncertain);
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "OCR failed unexpectedly.";
-        setOcrError(message);
+        setOcrError(result.error);
+        return;
       }
-    });
+      const d = result.data;
+      if (d.gallons != null) setGallons(String(d.gallons));
+      if (d.totalCost != null) setTotalCost(String(d.totalCost));
+
+      // Derive $/gallon from total/gallons when the rate isn't visible
+      // on the pump display (common on receipts where ppg is out of frame).
+      let derivedPpg: number | null = d.pricePerGallon;
+      if (
+        derivedPpg == null &&
+        d.totalCost != null &&
+        d.gallons != null &&
+        d.gallons > 0
+      ) {
+        derivedPpg = d.totalCost / d.gallons;
+      }
+      if (derivedPpg != null) setPricePerGallon(derivedPpg.toFixed(3));
+
+      if (d.octane != null) setOctane(String(d.octane));
+      if (d.station) setStation(d.station);
+      if (d.uncertain) setOcrNote(d.uncertain);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "OCR failed unexpectedly.";
+      setOcrError(message);
+    }
   }
 
   return (
@@ -185,32 +274,79 @@ export function FuelForm({ action, defaults, submitLabel }: FuelFormProps) {
       <ActionForm action={action} className="space-y-6">
         <Section
           title="Pump"
-          description="Snap a photo of the pump screen and we'll fill in the numbers."
+          description={
+            hasConsent
+              ? "Snap a photo of the pump screen and we'll fill in the numbers."
+              : "Snap a photo of the pump screen and we'll fill in the numbers. We'll ask before your first photo is sent anywhere."
+          }
         >
-          <label
-            htmlFor="ocr-photo-input"
-            className={cn(
-              buttonVariants({ variant: "secondary", size: "lg" }),
-              isOcr && "pointer-events-none opacity-40"
-            )}
-          >
-            {isOcr ? (
-              <>
-                <Loader2 className="h-5 w-5 animate-spin" />
-                Reading pump…
-              </>
-            ) : (
-              <>
-                <Camera className="h-5 w-5" />
-                Snap pump screen
-              </>
-            )}
-          </label>
+          {photoAwaitingConsent ? (
+            // Consent step. A <div>, not a <form>: we are already inside the
+            // fill-up form and forms can't be nested. Its buttons are
+            // type="button" so they never submit the fill-up by accident.
+            <div
+              ref={consentPanelRef}
+              // tabIndex -1 lets us focus it from code without adding a tab stop.
+              tabIndex={-1}
+              role="group"
+              aria-labelledby={consentTitleId}
+              className="rounded-md border border-border-strong bg-bg-elevated p-3 focus:outline-none"
+            >
+              <p id={consentTitleId} className="text-sm font-medium text-fg-primary">
+                Allow AI scanning?
+              </p>
+              <AiScanExplanation className="mt-1 text-sm text-fg-secondary" />
+              <p className="mt-2 text-xs text-fg-muted">
+                Your photo hasn&apos;t been sent yet.
+              </p>
+              <div className="mt-3 flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={declineScanning}
+                  disabled={isOcr}
+                >
+                  Not now
+                </Button>
+                <Button type="button" onClick={allowScanning} disabled={isOcr}>
+                  {isOcr ? "Scanning…" : "Allow scanning"}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <label
+              htmlFor="ocr-photo-input"
+              className={cn(
+                buttonVariants({ variant: "secondary", size: "lg" }),
+                isOcr && "pointer-events-none opacity-40"
+              )}
+            >
+              {isOcr ? (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  Reading pump…
+                </>
+              ) : (
+                <>
+                  <Camera className="h-5 w-5" />
+                  Snap pump screen
+                </>
+              )}
+            </label>
+          )}
+          {scanDeclined && (
+            <p className="text-sm text-fg-secondary" role="status">
+              No problem — nothing was sent. Type the numbers in below.
+            </p>
+          )}
           {ocrError && (
-            <p className="text-sm text-danger">{ocrError}</p>
+            <p className="text-sm text-danger" role="alert">{ocrError}</p>
           )}
           {ocrNote && (
-            <p className="text-sm text-warning">⚠ {ocrNote}</p>
+            <p className="flex items-start gap-1.5 text-sm text-warning">
+              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{ocrNote}</span>
+            </p>
           )}
         </Section>
 

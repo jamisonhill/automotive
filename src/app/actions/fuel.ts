@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { hasAiConsent } from "@/lib/account";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { computeTripStats, recomputeFuelMpgFrom } from "@/lib/fuel";
@@ -209,14 +210,31 @@ export async function deleteFuelEntry(vehicleId: string, entryId: string) {
 // -----------------------------------------------------------------------------
 // OCR a pump-screen photo. Returns the extracted values for the client to
 // review before saving the actual fuel entry. Photo is NOT persisted.
+//
+// The scan sends the photo to Anthropic (a third-party AI provider), so it is
+// only allowed once the person has explicitly agreed (User.aiConsentAt) — the
+// same rule POST /api/v1/ocr/fuel enforces for the phone app. Without consent
+// this returns `code: "ai_consent_required"` and NOTHING is sent anywhere; the
+// fuel form turns that into its consent step. Enforced here on the server, not
+// just in the form, so a stale tab or a hand-made request can't skip it.
 // -----------------------------------------------------------------------------
 export async function extractPumpData(formData: FormData): Promise<
   | { ok: true; data: PumpOcrResult }
-  | { ok: false; error: string }
+  | { ok: false; error: string; code?: "ai_consent_required" }
 > {
   // OCR doesn't read or write user-scoped data, but it does consume our
   // Anthropic budget. Require a session so anonymous traffic can't drain it.
-  await requireUserId();
+  const userId = await requireUserId();
+
+  // Consent check FIRST — before the photo is even read out of the request.
+  if (!(await hasAiConsent(userId))) {
+    return {
+      ok: false,
+      code: "ai_consent_required",
+      error: "Scanning sends your photo to Anthropic. Allow scanning to use it.",
+    };
+  }
+
   const file = formData.get("photo");
   if (!(file instanceof File) || file.size === 0) {
     return { ok: false, error: "No photo uploaded." };

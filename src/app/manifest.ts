@@ -14,9 +14,10 @@ import type { MetadataRoute } from "next";
  */
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Automotive",
-    short_name: "Automotive",
-    description: "Maintenance and metrics for my cars.",
+    name: "Domelight",
+    short_name: "Domelight",
+    description:
+      "Track fuel, service and reminders for every car in your household.",
     start_url: "/",
     display: "standalone",
     orientation: "portrait",

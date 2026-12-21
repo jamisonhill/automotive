@@ -1,7 +1,7 @@
 import { z } from "zod";
 
+import { setAiConsent } from "@/lib/account";
 import { apiAuth } from "@/lib/api-auth";
-import { prisma } from "@/lib/db";
 
 /**
  * POST /api/v1/consent/ai  { granted }
@@ -27,9 +27,7 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ ok: false, message: "Missing 'granted'." }, { status: 400 });
   }
 
-  await prisma.user.update({
-    where: { id: auth.userId },
-    data: { aiConsentAt: parsed.data.granted ? new Date() : null },
-  });
+  // Shared with the web consent step and the /account switch.
+  await setAiConsent(auth.userId, parsed.data.granted);
   return Response.json({ ok: true, aiConsent: parsed.data.granted });
 }

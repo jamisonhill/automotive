@@ -26,7 +26,7 @@ export default function GlobalError({
             Something went wrong
           </h1>
           <p className="mt-1 text-sm text-fg-secondary">
-            Garage hit an unexpected problem. Anything you had already saved
+            Domelight hit an unexpected problem. Anything you had already saved
             is safe.
           </p>
           <div className="mt-6 space-y-3">
