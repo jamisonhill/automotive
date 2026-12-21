@@ -55,6 +55,8 @@ Open <http://localhost:3000>.
 | `npm run db:push` | Push schema changes to DB without a migration |
 | `npm run db:migrate` | Create a named migration |
 | `npm run db:studio` | Browse the DB in Prisma Studio |
+| `node scripts/check-mobile-api.mjs` | End-to-end check of the mobile API against a running dev server |
+| `node scripts/check-account.mjs` | End-to-end check of export, account deletion, notification preferences, consent and email — see the top of the file for the env vars it needs |
 
 ## Deploy
 
@@ -85,6 +87,36 @@ you change it.
    ```
 5. Make the same `image:` change in the `serverMigration` repo's copy,
    `owl-host-1/apps/automotive/docker-compose.yml`, and commit it.
+
+### Email (Resend)
+
+The app sends password-reset, email-verification and service-reminder emails. Until the
+variables below are set it only **prints** each message to the server log (so local dev
+and an unconfigured server still work, and reset links can be copied from the log).
+
+To send real email through [Resend](https://resend.com), set these in the server's
+`.env` (`/srv/owl/apps/automotive/.env`) **and** make sure the `environment:` block of
+the production compose file (in the `serverMigration` repo) passes each one into the
+container — a variable that is only in `.env` never reaches the app:
+
+| Variable | Required | What it does |
+|---|---|---|
+| `EMAIL_PROVIDER` | yes | Set to `resend` to turn real delivery on. Anything else (or unset) keeps the log-only transport. |
+| `RESEND_API_KEY` | yes | The Resend API key (`re_…`). Real delivery needs **both** this and `EMAIL_PROVIDER=resend`. Never commit it. |
+| `EMAIL_FROM` | no | Sender, as `Name <address>`. Default `Domelight <servant@obedworks.com>`. Replies go to the same address. Its domain must be verified in Resend. |
+
+Also set `APP_PUBLIC_URL` (for example `https://domelight.obedworks.com`): it is the
+base of every link in those emails.
+
+In the Resend dashboard, verify the sending domain (SPF + DKIM) and turn **click
+tracking off** for it — tracked links are rewritten to Resend's domain, which breaks
+"open in the app" links and exposes reset tokens.
+
+If Resend rejects a message, the server log shows `Resend rejected the email: HTTP <status>`.
+The API key, recipients and message bodies are never logged.
+
+`RESEND_API_BASE` also exists, but only for tests: it points the app at a fake Resend
+API (see `scripts/check-account.mjs`). Leave it unset in production.
 
 Server details, backups and rollback are in `RUNBOOK.md` in the `serverMigration` repo.
 The setup guides in `docs/` describe the retired NAS deployment and the parked Render
