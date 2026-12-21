@@ -40,9 +40,15 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] Mobile API for step 3 (2026-12-20): service, fuel edit/delete, reminders
       (incl. mark done), odometer, vehicle edit/archive, service-type catalog; timeline
       items carry vehicle and entry ids. `node scripts/check-mobile-api.mjs` (172 checks)
-- [ ] Finish the legal text in `src/content/legal/` — /terms and /privacy 404 in
-      production until the draft note and placeholders are gone
-- [ ] "Snap pump screen" on the web sends a photo to Anthropic with no consent step
-- [ ] Check the header fix on a real iPhone (installed to the Home Screen)
-- [ ] Pick an email provider (Resend) — reset/verify emails are console-only today
+- [x] Legal text final (2026-12-20): Obed Works LLC, Domelight, real hosting and
+      providers; /terms and /privacy publish on the next deploy
+- [x] Account deletion on the web (removes stored files too), full data export
+      (ZIP), scan consent on the web, notification settings, Resend transport,
+      Domelight rename. `node scripts/check-account.mjs` (120 checks)
+- [ ] Check on a real iPhone (installed to the Home Screen): header inset, the
+      export download, the scan consent step
+- [ ] Web pump scan has no monthly quota or rate limit (the mobile route has both)
+- [ ] `deletePhoto` removes the row but leaves the file; `deleteReceiptFile` bypasses the storage layer
+- [ ] Resend: create the account, verify obedworks.com, put the key in the server's .env
+      (`docs/OWL-CUTOVER-RUNBOOK.md` §0) — until then emails are only logged
 - [ ] Merge to `main` and run the cutover runbook

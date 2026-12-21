@@ -28,6 +28,29 @@ passed, and 2 users were grandfathered.
 
 All commands run on the server: `ssh owl-host-1`, then `cd /srv/owl/apps/automotive`.
 
+## 0. One-time setup for Domelight (before the first deploy of this branch)
+
+The app is now called Domelight and expects to live at `domelight.obedworks.com`.
+
+1. **Add the hostname.** In Cloudflare Zero Trust → Networks → Tunnels → the owl
+   tunnel → Public Hostnames, add `domelight.obedworks.com` → `http://automotive:3000`
+   (the same service `garage.obedworks.com` points at). Keep `garage.obedworks.com`
+   too, so existing home-screen installs and bookmarks keep working. Check with
+   `curl -s https://domelight.obedworks.com/api/health`.
+2. **Email.** Create a Resend account, verify `obedworks.com` as a sending domain
+   (Resend lists the DNS records to add), create an API key, then add to
+   `/srv/owl/apps/automotive/.env`:
+   ```
+   EMAIL_PROVIDER=resend
+   RESEND_API_KEY=re_…
+   ```
+   Without these the app only logs emails: nobody receives a password reset.
+3. `APP_PUBLIC_URL` defaults to `https://domelight.obedworks.com` in the compose file;
+   it's the address put in reset, verification and invite links, so do step 1 first.
+
+After deploying, send yourself a password reset from `/forgot-password` and confirm the
+email arrives and its link opens.
+
 ## 1. Pull the new image and get its digest
 
 ```bash
@@ -93,7 +116,8 @@ docker compose logs --tail 30 automotive
 
 ## 7. Smoke test
 
-- `https://garage.obedworks.com/api/health` returns `{"status":"ok"}`
+- `https://domelight.obedworks.com/api/health` returns `{"status":"ok"}` (and the old `garage.obedworks.com` still does)
+- `/terms` and `/privacy` load while signed out
 - Sign in, open a vehicle, view fill-ups, and open a receipt photo.
 - Run one manual sweep:
   ```bash
