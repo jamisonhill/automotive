@@ -26,9 +26,8 @@ export async function GET(): Promise<Response> {
 
   const items = await buildTimeline(ids, 60);
 
-  // Tag each item with which vehicle it belongs to, so a multi-vehicle timeline
-  // can label rows. The item id is `${kind}_${rowId}`; we re-query cheaply only
-  // if we need per-item vehicle — but buildTimeline doesn't return vehicleId, so
-  // expose the vehicle list alongside for the client to group/filter if it wants.
+  // Each item already carries vehicleId / vehicleName / entryId (see
+  // buildTimeline). The top-level `vehicles` list is kept for clients that
+  // want to build a filter menu without scanning the items.
   return Response.json({ items, vehicles: [...nameById.entries()].map(([id, name]) => ({ id, name })) });
 }

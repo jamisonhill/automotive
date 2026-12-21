@@ -10,7 +10,14 @@ import { prisma } from "@/lib/db";
  * competitors, so the server hands the client a pre-merged stream.
  */
 export interface TimelineItem {
+  /** `${kind}_${entryId}` — unique across kinds, handy as a list key. */
   id: string;
+  /** The raw database row id (the `id` above without its kind prefix). */
+  entryId: string;
+  /** Which vehicle the row belongs to, so a client can open/edit the entry. */
+  vehicleId: string;
+  /** Display name for that vehicle: its nickname, else "year make model". */
+  vehicleName: string;
   kind: "fuel" | "service" | "issue" | "reminder";
   title: string;
   subtitle: string;
@@ -35,7 +42,14 @@ export async function buildTimeline(
   // Pull each source independently, newest-first, capped. One round-trip each,
   // in parallel — cheaper than a UNION view and keeps the per-kind formatting
   // here rather than in SQL.
-  const [fuel, service, issues] = await Promise.all([
+  const [vehicles, fuel, service, issues] = await Promise.all([
+    // Names for the vehicleName field on every item. A vehicle that somehow
+    // isn't found (it shouldn't happen — callers pass ids they just loaded)
+    // falls back to an empty name rather than throwing.
+    prisma.vehicle.findMany({
+      where: { id: { in: vehicleIds } },
+      select: { id: true, nickname: true, year: true, make: true, model: true },
+    }),
     prisma.fuelEntry.findMany({
       where: { vehicleId: { in: vehicleIds } },
       orderBy: { filledAt: "desc" },
@@ -53,6 +67,11 @@ export async function buildTimeline(
     }),
   ]);
 
+  const vehicleNameById = new Map(
+    vehicles.map((v) => [v.id, v.nickname ?? `${v.year} ${v.make} ${v.model}`]),
+  );
+  const nameFor = (vehicleId: string) => vehicleNameById.get(vehicleId) ?? "";
+
   const items: TimelineItem[] = [];
 
   for (const f of fuel) {
@@ -61,6 +80,9 @@ export async function buildTimeline(
     if (f.tripMpg != null) parts.push(`${f.tripMpg.toFixed(1)} mpg`);
     items.push({
       id: `fuel_${f.id}`,
+      entryId: f.id,
+      vehicleId: f.vehicleId,
+      vehicleName: nameFor(f.vehicleId),
       kind: "fuel",
       title: f.station?.trim() ? `Fill-up · ${f.station.trim()}` : "Fill-up",
       subtitle: parts.join(" · "),
@@ -76,6 +98,9 @@ export async function buildTimeline(
     if (cost != null) parts.push(`$${cost.toFixed(2)}`);
     items.push({
       id: `service_${s.id}`,
+      entryId: s.id,
+      vehicleId: s.vehicleId,
+      vehicleName: nameFor(s.vehicleId),
       kind: "service",
       title: labelForService(s.serviceType, s.customLabel),
       subtitle: parts.join(" · "),
@@ -88,6 +113,9 @@ export async function buildTimeline(
   for (const i of issues) {
     items.push({
       id: `issue_${i.id}`,
+      entryId: i.id,
+      vehicleId: i.vehicleId,
+      vehicleName: nameFor(i.vehicleId),
       kind: "issue",
       title: i.symptom,
       subtitle:
