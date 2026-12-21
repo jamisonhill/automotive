@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { createFuelEntry } from "@/app/actions/fuel";
 import { FuelForm } from "@/components/fuel-form";
 import { PageHeader } from "@/components/page-header";
+import { hasAiConsent } from "@/lib/account";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 
@@ -27,6 +28,9 @@ export default async function NewFuelEntryPage({
   if (!vehicle) notFound();
 
   const lastMiles = vehicle.odometerReadings[0]?.miles ?? null;
+  // Whether "Snap pump screen" may send a photo to Anthropic yet. When false
+  // the form asks first (and the server refuses the scan regardless).
+  const aiConsent = await hasAiConsent(userId);
   const boundAction = createFuelEntry.bind(null, vehicle.id);
 
   return (
@@ -41,6 +45,7 @@ export default async function NewFuelEntryPage({
       <FuelForm
         action={boundAction}
         defaults={{ odometer: lastMiles }}
+        aiConsent={aiConsent}
         submitLabel="Save fill-up"
       />
     </main>

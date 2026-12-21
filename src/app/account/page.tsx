@@ -1,11 +1,21 @@
-import { Mail, LogOut, MessageSquare } from "lucide-react";
+import { Download, LogOut, Mail, MessageSquare } from "lucide-react";
 import { format } from "date-fns";
 
+import {
+  deleteAccountAction,
+  setAiConsentAction,
+  setNotificationSettingAction,
+} from "@/app/actions/account";
 import { signOut } from "@/app/actions/auth";
+import { AiScanExplanation } from "@/components/ai-scan-explanation";
+import { DeleteAccount } from "@/components/delete-account";
+import { SettingSwitch } from "@/components/setting-switch";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { LegalFooter } from "@/components/legal-footer";
 import { PageHeader } from "@/components/page-header";
+import { hasAiConsent } from "@/lib/account";
+import { getNotificationSettings } from "@/lib/notifications/preferences";
 import { requireSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -16,15 +26,39 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 /*
- * /account — minimal account screen. Email + "Signed in since" + Sign out.
+ * /account — who is signed in, plus the account-level controls:
  *
- * Password change, email change, and account deletion are deliberately
- * deferred — a personal app shared with a few friends doesn't need them
- * yet. When someone forgets a password, the owner runs a one-off SQL
- * update.
+ *   - Notifications: service reminders on/off, reminder emails on/off
+ *   - AI scanning: consent for sending pump photos to Anthropic, withdrawable
+ *   - Your data: download everything as one ZIP
+ *   - Send feedback / Sign out
+ *   - Delete account (password required)
+ *
+ * Each switch is its own small form posting to a server action in
+ * src/app/actions/account.ts; the action saves and this page re-renders with
+ * the saved state.
+ *
+ * Password change and email change are still deferred — "Forgot password?"
+ * on the sign-in page covers a lost password.
  */
+
+/** Small uppercase heading above each card, matching <Section> in forms. */
+function SectionHeading({ children }: { children: React.ReactNode }) {
+  return (
+    <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+      {children}
+    </h2>
+  );
+}
+
 export default async function AccountPage() {
-  const { user } = await requireSession();
+  const { user, userId } = await requireSession();
+
+  // Two small reads; run them side by side.
+  const [notifications, aiScanningAllowed] = await Promise.all([
+    getNotificationSettings(userId),
+    hasAiConsent(userId),
+  ]);
 
   return (
     <main className="mx-auto max-w-md px-4 py-4">
@@ -52,6 +86,73 @@ export default async function AccountPage() {
         </div>
       </Card>
 
+      <SectionHeading>Notifications</SectionHeading>
+      <Card className="space-y-4 p-4">
+        <SettingSwitch
+          action={setNotificationSettingAction}
+          name="remindersEnabled"
+          checked={notifications.remindersEnabled}
+          label="Service reminders"
+          description="Tell me when a service is due soon or overdue."
+        />
+        <SettingSwitch
+          action={setNotificationSettingAction}
+          name="emailEnabled"
+          checked={notifications.emailEnabled}
+          // With reminders off there is nothing to email, so the switch is
+          // shown (keeping its saved state) but can't be changed.
+          disabled={!notifications.remindersEnabled}
+          label="Email me reminders"
+          description={
+            notifications.remindersEnabled
+              ? "Send service reminders by email."
+              : "Turn on service reminders to use this."
+          }
+        />
+        <p className="border-t border-border-subtle pt-3 text-xs text-fg-muted">
+          Reminder emails go to your account&apos;s address,{" "}
+          <span className="break-all text-fg-secondary">{user.email}</span>.
+        </p>
+      </Card>
+
+      <SectionHeading>AI scanning</SectionHeading>
+      <Card className="space-y-3 p-4">
+        <SettingSwitch
+          action={setAiConsentAction}
+          name="aiScanning"
+          checked={aiScanningAllowed}
+          label="Scan pump photos"
+          description={
+            aiScanningAllowed
+              ? "On — photos you scan are sent to Anthropic."
+              : "Off — no photos are sent anywhere."
+          }
+        />
+        <AiScanExplanation className="border-t border-border-subtle pt-3 text-xs text-fg-muted" />
+      </Card>
+
+      <SectionHeading>Your data</SectionHeading>
+      <Card className="p-4">
+        {/* A plain <a>, on purpose:
+              - not next/link, which would prefetch (and so run) the export;
+              - no `download` attribute, which can strand an installed
+                home-screen app. The route answers with
+                "Content-Disposition: attachment", and that is what makes the
+                browser save the file. */}
+        <a
+          href="/api/v1/export"
+          className={cn(buttonVariants({ variant: "secondary", size: "lg" }))}
+        >
+          <Download className="h-5 w-5" aria-hidden="true" />
+          Export my data
+        </a>
+        <p className="mt-3 text-xs text-fg-muted">
+          Downloads one ZIP file with everything in your account: every
+          vehicle you own with its fuel, service, reminder, tire and issue
+          history as JSON and CSV files, plus all your photos and receipts.
+        </p>
+      </Card>
+
       {/* The feedback widget (loaded in the root layout) opens its form
           when any element with data-obed-feedback is clicked. */}
       <a
@@ -69,6 +170,9 @@ export default async function AccountPage() {
           Sign out
         </Button>
       </form>
+
+      {/* Last on the page, behind a confirmation and a password prompt. */}
+      <DeleteAccount action={deleteAccountAction} />
 
       <LegalFooter />
     </main>

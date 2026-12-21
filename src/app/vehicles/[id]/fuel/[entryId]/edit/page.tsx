@@ -4,6 +4,7 @@ import { deleteFuelEntry, updateFuelEntry } from "@/app/actions/fuel";
 import { FuelForm } from "@/components/fuel-form";
 import { ConfirmDelete } from "@/components/confirm-delete";
 import { PageHeader } from "@/components/page-header";
+import { hasAiConsent } from "@/lib/account";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 
@@ -25,6 +26,9 @@ export default async function EditFuelEntryPage({
   });
   if (!entry) notFound();
 
+  // Whether the pump-photo scan may send a photo to Anthropic yet (see FuelForm).
+  const aiConsent = await hasAiConsent(userId);
+
   const updateAction = updateFuelEntry.bind(null, id, entryId);
   const deleteAction = deleteFuelEntry.bind(null, id, entryId);
 
@@ -38,6 +42,7 @@ export default async function EditFuelEntryPage({
       <FuelForm
         action={updateAction}
         defaults={entry}
+        aiConsent={aiConsent}
         submitLabel="Save changes"
       />
 
