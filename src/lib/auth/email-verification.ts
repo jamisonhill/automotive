@@ -19,7 +19,7 @@ import { hashToken, mintToken } from "@/lib/tokens";
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours — longer than reset; less sensitive
 
 function verifyUrl(rawToken: string): string {
-  const base = process.env.APP_PUBLIC_URL ?? "https://garage.obedworks.com";
+  const base = process.env.APP_PUBLIC_URL ?? "https://domelight.obedworks.com";
   return `${base}/verify-email?token=${encodeURIComponent(rawToken)}`;
 }
 
@@ -53,13 +53,13 @@ export async function sendVerificationEmail(userId: string): Promise<void> {
   const url = verifyUrl(raw);
   await sendEmail({
     to: user.email,
-    subject: "Confirm your email for Garage",
+    subject: "Confirm your email for Domelight",
     text: [
-      "Welcome to Garage. Confirm this email address to finish setting up your account.",
+      "Welcome to Domelight. Confirm this email address to finish setting up your account.",
       "",
       `Confirm: ${url}`,
       "",
-      "This link expires in 24 hours. If you didn't create a Garage account, ignore this email.",
+      "This link expires in 24 hours. If you didn't create a Domelight account, ignore this email.",
     ].join("\n"),
   });
 }

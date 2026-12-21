@@ -25,7 +25,7 @@ const BCRYPT_COST = 12; // matches signUp
 
 /** Where the reset link points. Override via env for the mobile/prod domains. */
 function resetUrl(rawToken: string): string {
-  const base = process.env.APP_PUBLIC_URL ?? "https://garage.obedworks.com";
+  const base = process.env.APP_PUBLIC_URL ?? "https://domelight.obedworks.com";
   return `${base}/reset?token=${encodeURIComponent(rawToken)}`;
 }
 
@@ -76,9 +76,9 @@ export async function requestPasswordReset(
   const url = resetUrl(raw);
   await sendEmail({
     to: user.email,
-    subject: "Reset your Garage password",
+    subject: "Reset your Domelight password",
     text: [
-      "Someone (hopefully you) asked to reset your Garage password.",
+      "Someone (hopefully you) asked to reset your Domelight password.",
       "",
       `Open this link to choose a new password: ${url}`,
       "",
@@ -177,9 +177,9 @@ export async function confirmPasswordReset(
   // victim gets, so it is non-optional and goes to the current address.
   await sendEmail({
     to: updated.email,
-    subject: "Your Garage password was changed",
+    subject: "Your Domelight password was changed",
     text: [
-      "Your Garage password was just changed, and you were signed out on all devices.",
+      "Your Domelight password was just changed, and you were signed out on all devices.",
       "",
       "If this was you, no action is needed.",
       "If this WASN'T you, reset your password immediately and contact support.",

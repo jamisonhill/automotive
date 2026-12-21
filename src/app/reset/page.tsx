@@ -80,7 +80,7 @@ function ResetInner() {
   return (
     <main className="mx-auto max-w-sm px-4 py-12">
       <div className="mb-8 text-center">
-        <h1 className="text-2xl font-semibold text-fg-primary">Garage</h1>
+        <h1 className="text-2xl font-semibold text-fg-primary">Domelight</h1>
         <p className="mt-1 text-sm text-fg-secondary">Choose a new password</p>
       </div>
 

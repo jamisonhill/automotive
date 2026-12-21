@@ -47,7 +47,7 @@ export default function AppError({
           Something went wrong
         </h1>
         <p className="mt-1 text-sm text-fg-secondary">
-          Garage hit an unexpected problem. Anything you had already saved is
+          Domelight hit an unexpected problem. Anything you had already saved is
           safe.
         </p>
         {error.digest && (

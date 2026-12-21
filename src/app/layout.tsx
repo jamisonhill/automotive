@@ -9,18 +9,19 @@ import "./globals.css";
 const FEEDBACK_APP_KEY = "ofk_da19fba71ad78127c0a3799b858d444413b0516da63f09f0";
 
 // Metadata is rendered into the <head> on every page.
-// title.template lets sub-pages set just their portion, e.g. "Fuel | Automotive".
+// title.template lets sub-pages set just their portion, e.g. "Fuel · Domelight".
 export const metadata: Metadata = {
   title: {
-    default: "Automotive",
-    template: "%s · Automotive",
+    default: "Domelight",
+    template: "%s · Domelight",
   },
-  description: "Maintenance and metrics for my cars.",
+  description:
+    "Track fuel, service and reminders for every car in your household.",
   // PWA bits — full-bleed on iPhone "Add to Home Screen"
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Automotive",
+    title: "Domelight",
   },
   // iOS uses apple-touch-icon (180x180) for the home-screen icon.
   // The manifest at /manifest.webmanifest covers Android/Chrome.

@@ -19,6 +19,9 @@ import { getSession } from "@/lib/session";
  * `?reset=requested` shows the "check your email" confirmation after the
  * /forgot-password form is submitted.
  *
+ * `?deleted=1` is where the Account page's "Delete account" lands, and shows
+ * a short confirmation that the account is gone.
+ *
  * If the user is already logged in, kick them to / so they don't see this
  * page after a fresh session. Mirrors /signup.
  */
@@ -28,7 +31,7 @@ export const metadata = {
 };
 
 interface LoginPageProps {
-  searchParams: Promise<{ error?: string; reset?: string }>;
+  searchParams: Promise<{ error?: string; reset?: string; deleted?: string }>;
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
@@ -36,7 +39,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   if (session) redirect("/");
 
   // searchParams is a Promise in Next 16 — await before reading.
-  const { error, reset } = await searchParams;
+  const { error, reset, deleted } = await searchParams;
 
   // `?reset=requested` is where the forgot-password form lands. The wording
   // is deliberately "if an account exists…": it must read the same whether
@@ -44,14 +47,29 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   // accounts.
   const resetRequested = reset === "requested";
 
+  // `?deleted=1` only changes what this page SAYS — the deletion itself has
+  // already happened by the time anyone is sent here, so typing the address
+  // by hand shows the message but does nothing.
+  const accountDeleted = deleted === "1";
+
   return (
     <main className="mx-auto max-w-sm px-4 py-12">
       <div className="mb-8 text-center">
-        <h1 className="text-2xl font-semibold text-fg-primary">Garage</h1>
+        <h1 className="text-2xl font-semibold text-fg-primary">Domelight</h1>
         <p className="mt-1 text-sm text-fg-secondary">
           Sign in to your account
         </p>
       </div>
+
+      {accountDeleted && (
+        <p
+          className="mb-4 rounded-md border border-success/30 bg-success/10 p-3 text-sm text-fg-primary"
+          role="status"
+        >
+          Your account has been deleted, along with your vehicles, history,
+          photos and receipts.
+        </p>
+      )}
 
       {resetRequested && (
         <p
