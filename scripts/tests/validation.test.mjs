@@ -6,7 +6,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fuelCreateBodySchema, odometerBodySchema, serviceBodySchema } from "../../src/lib/api-validators.ts";
+import {
+  fuelCreateBodySchema,
+  odometerBodySchema,
+  SERVICE_DETAIL_FIELDS,
+  serviceBodySchema,
+  serviceCreateBodySchema,
+} from "../../src/lib/api-validators.ts";
 import { isUnambiguousDateString } from "../../src/lib/field-rules.ts";
 import { fuelSchema, odometerSchema, serviceSchema } from "../../src/lib/validators.ts";
 
@@ -109,4 +115,84 @@ test("confirmOdometer defaults to false and accepts true", () => {
   assert.equal(fuelCreateBodySchema.parse(apiFuel()).confirmOdometer, false);
   assert.equal(fuelCreateBodySchema.parse(apiFuel({ confirmOdometer: true })).confirmOdometer, true);
   assert.equal(odometerBodySchema.parse({ miles: 5, confirmOdometer: true }).confirmOdometer, true);
+});
+
+// ---------------------------------------------------------------------------
+// Service detail fields (part / oil) — the phone API's three-way rule
+// ---------------------------------------------------------------------------
+const apiService = (over = {}) => ({ serviceType: "oil_change", performedAt: NOW, odometer: 85_540, ...over });
+const webService = (over = {}) => ({ category: "routine", serviceType: "oil_change", performedAt: NOW, odometer: "85540", ...over });
+const parsed = (schema, value) => schema.parse(value);
+
+test("detail fields: a key ABSENT from the body parses to undefined (leave the stored value alone)", () => {
+  const result = parsed(serviceBodySchema, apiService());
+  for (const field of SERVICE_DETAIL_FIELDS) assert.equal(result[field], undefined, field);
+});
+
+test("detail fields: null and a blank string both parse to null (clear it)", () => {
+  const nulls = Object.fromEntries(SERVICE_DETAIL_FIELDS.map((field) => [field, null]));
+  const blanks = Object.fromEntries(SERVICE_DETAIL_FIELDS.map((field) => [field, "  "]));
+  for (const body of [nulls, blanks]) {
+    const result = parsed(serviceBodySchema, apiService(body));
+    for (const field of SERVICE_DETAIL_FIELDS) assert.equal(result[field], null, field);
+  }
+});
+
+test("detail fields: a value comes back trimmed (replace it)", () => {
+  const result = parsed(
+    serviceBodySchema,
+    apiService({ partBrand: " Mobil 1 ", partNumber: "M1-110A", oilViscosity: "0W-20", oilType: "synthetic", oilFilterPart: "PH7317", oilQuarts: 4.5 }),
+  );
+  assert.deepEqual(
+    SERVICE_DETAIL_FIELDS.map((field) => result[field]),
+    ["Mobil 1", "M1-110A", "0W-20", "synthetic", "PH7317", 4.5],
+  );
+});
+
+test("detail fields: length limits (120 for parts, 20 for viscosity)", () => {
+  assert.equal(ok(serviceBodySchema, apiService({ partBrand: "x".repeat(120) })), true);
+  assert.equal(ok(serviceBodySchema, apiService({ partBrand: "x".repeat(121) })), false);
+  assert.equal(ok(serviceBodySchema, apiService({ partNumber: "x".repeat(121) })), false);
+  assert.equal(ok(serviceBodySchema, apiService({ oilFilterPart: "x".repeat(121) })), false);
+  assert.equal(ok(serviceBodySchema, apiService({ oilViscosity: "x".repeat(20) })), true);
+  assert.equal(ok(serviceBodySchema, apiService({ oilViscosity: "x".repeat(21) })), false);
+});
+
+test("oilType: only the four types the web form offers, on both sides, with a message that lists them", () => {
+  for (const oilType of ["conventional", "synthetic", "high-mileage", "blend"]) {
+    assert.equal(ok(serviceBodySchema, apiService({ oilType })), true, oilType);
+    assert.equal(ok(serviceSchema, webService({ oilType })), true, oilType);
+  }
+  assert.equal(ok(serviceBodySchema, apiService({ oilType: "olive" })), false);
+  assert.equal(ok(serviceBodySchema, apiService({ oilType: "Synthetic" })), false);
+  assert.equal(ok(serviceSchema, webService({ oilType: "olive" })), false);
+  assert.equal(firstMessage(serviceBodySchema, apiService({ oilType: "olive" })), "Must be one of: conventional, synthetic, high-mileage, blend.");
+});
+
+test("oilQuarts: more than 0, at most 50, on both sides; a string is refused in JSON", () => {
+  assert.equal(ok(serviceBodySchema, apiService({ oilQuarts: 0.5 })), true);
+  assert.equal(ok(serviceBodySchema, apiService({ oilQuarts: 50 })), true);
+  assert.equal(ok(serviceBodySchema, apiService({ oilQuarts: 0 })), false);
+  assert.equal(ok(serviceBodySchema, apiService({ oilQuarts: 51 })), false);
+  assert.equal(ok(serviceBodySchema, apiService({ oilQuarts: "4.5" })), false);
+  assert.equal(parsed(serviceSchema, webService({ oilQuarts: "4.5" })).oilQuarts, 4.5);
+  assert.equal(parsed(serviceSchema, webService({ oilQuarts: "" })).oilQuarts, undefined);
+  assert.equal(ok(serviceSchema, webService({ oilQuarts: "0" })), false);
+  assert.equal(ok(serviceSchema, webService({ oilQuarts: "51" })), false);
+});
+
+test("clientId: 1 to 100 characters on POST; the PATCH schema drops it", () => {
+  assert.equal(parsed(serviceCreateBodySchema, apiService({ clientId: "abc" })).clientId, "abc");
+  assert.equal(parsed(serviceCreateBodySchema, apiService({ clientId: null })).clientId, undefined);
+  assert.equal(ok(serviceCreateBodySchema, apiService({ clientId: "x".repeat(100) })), true);
+  assert.equal(ok(serviceCreateBodySchema, apiService({ clientId: "x".repeat(101) })), false);
+  assert.equal(ok(serviceCreateBodySchema, apiService({ clientId: "" })), false);
+  assert.equal("clientId" in parsed(serviceBodySchema, apiService({ clientId: "abc" })), false);
+});
+
+test("the custom-label rule still applies to both the POST and the PATCH schema", () => {
+  for (const schema of [serviceBodySchema, serviceCreateBodySchema]) {
+    assert.equal(ok(schema, apiService({ serviceType: "custom" })), false);
+    assert.equal(ok(schema, apiService({ serviceType: "custom", customLabel: "Ceramic coat" })), true);
+  }
 });

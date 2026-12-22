@@ -7,6 +7,8 @@ import {
   LIMITS,
   octaneRule,
   odometerRule,
+  OIL_TYPES,
+  oilQuartsRule,
   pricePerGallonRule,
   serviceCostRule,
 } from "./field-rules";
@@ -82,34 +84,102 @@ const serviceCost = serviceCostRule(z.number());
 const confirmOdometer = flag(false);
 
 // -----------------------------------------------------------------------------
-// Service entry — POST and PATCH share one body
+// Service entry — POST and PATCH bodies. Same fields and rules; POST adds
+// `clientId` (the phone's own id for the entry, used to make retries safe).
 // -----------------------------------------------------------------------------
-export const serviceBodySchema = z
+
+/**
+ * A "detail" field that can tell three cases apart, which the PATCH needs:
+ *
+ *   key absent from the body  -> undefined  ("I don't know this field" —
+ *                                            leave the stored value alone)
+ *   null, or a blank string   -> null       ("clear it")
+ *   a value                   -> the value  ("replace it")
+ *
+ * Why not `optionalText` / `nullable` above: those turn null into undefined,
+ * so "clear it" and "don't touch it" would look the same. An older build of
+ * the phone app that has never heard of, say, `oilViscosity` simply doesn't
+ * send the key, and must not wipe what the web form saved.
+ *
+ * On POST there is nothing stored yet, so undefined and null both end up as
+ * null in the database.
+ */
+function clearable<T extends z.ZodTypeAny>(schema: T) {
+  return z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    schema.nullable().optional(),
+  );
+}
+
+/** A clearable free-text detail field, trimmed, at most `maxLength` characters. */
+const clearableText = (maxLength: number) => clearable(z.string().trim().max(maxLength));
+
+/**
+ * The six detail fields. Exported as a list so the routes and the tests name
+ * them in one place.
+ */
+export const SERVICE_DETAIL_FIELDS = [
+  "partBrand",
+  "partNumber",
+  "oilViscosity",
+  "oilType",
+  "oilFilterPart",
+  "oilQuarts",
+] as const;
+
+const serviceFields = {
+  serviceType: z.string().trim().min(1, "Service type is required").max(60),
+  // Required when serviceType === "custom" — checked in requireCustomLabel below.
+  customLabel: optionalText(120),
+  performedAt: eventDate,
+  odometer: miles,
+  confirmOdometer,
+  totalCost: nullable(serviceCost),
+  partsCost: nullable(serviceCost),
+  laborCost: nullable(serviceCost),
+  diy: flag(false),
+  shopName: optionalText(120),
+  notes: optionalText(5000),
+
+  // --- Detail fields (absent = leave alone, null/"" = clear, value = set) ---
+  partBrand: clearableText(120),
+  partNumber: clearableText(120),
+  oilViscosity: clearableText(20), // e.g. "0W-20"
+  // Only the types the web form's drop-down knows. Anything else would be
+  // saved but then show as blank on the web, so it is refused here instead.
+  oilType: clearable(
+    z.enum(OIL_TYPES, {
+      errorMap: () => ({ message: `Must be one of: ${OIL_TYPES.join(", ")}.` }),
+    }),
+  ),
+  oilFilterPart: clearableText(120),
+  oilQuarts: clearable(oilQuartsRule(z.number())),
+};
+
+/**
+ * Same rule (and message) as the web form: a "custom" row with no label
+ * would show up as just "Custom" with no clue what the work was.
+ */
+function requireCustomLabel(value: { serviceType: string; customLabel?: string }, ctx: z.RefinementCtx) {
+  if (value.serviceType === "custom" && !value.customLabel) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Custom label is required when service type is 'custom'.",
+      path: ["customLabel"],
+    });
+  }
+}
+
+/** PATCH body. (A `clientId` sent here is ignored — an entry's id never changes.) */
+export const serviceBodySchema = z.object(serviceFields).superRefine(requireCustomLabel);
+
+/** POST body: everything above plus the optional retry token. */
+export const serviceCreateBodySchema = z
   .object({
-    serviceType: z.string().trim().min(1, "Service type is required").max(60),
-    // Required when serviceType === "custom" — checked in superRefine below.
-    customLabel: optionalText(120),
-    performedAt: eventDate,
-    odometer: miles,
-    confirmOdometer,
-    totalCost: nullable(serviceCost),
-    partsCost: nullable(serviceCost),
-    laborCost: nullable(serviceCost),
-    diy: flag(false),
-    shopName: optionalText(120),
-    notes: optionalText(5000),
+    ...serviceFields,
+    clientId: nullable(z.string().min(1).max(100)),
   })
-  .superRefine((value, ctx) => {
-    // Same rule (and message) as the web form: a "custom" row with no label
-    // would show up as just "Custom" with no clue what the work was.
-    if (value.serviceType === "custom" && !value.customLabel) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Custom label is required when service type is 'custom'.",
-        path: ["customLabel"],
-      });
-    }
-  });
+  .superRefine(requireCustomLabel);
 
 export type ServiceBody = z.infer<typeof serviceBodySchema>;
 
