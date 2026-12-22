@@ -1,6 +1,6 @@
 # Resume — Automotive (garage-app)
 
-**Paused:** 2026-12-22 · **Reason:** review fixes deployed 2026-12-22; follow-ups listed below
+**Paused:** 2026-12-22 · **Reason:** service details and App Store notifications merged to `main`, not deployed
 **Phase/Task:** Pre-launch review fixes
 **Tree:** clean · **Branch:** `main`
 
@@ -8,13 +8,16 @@
 - Production (owl-host-1) runs image e8daf426 = `main` d79ee78 (2026-12-22). Live at domelight.obedworks.com and garage.obedworks.com.
 - `main` adds the review fixes (garage-mobile `docs/reviews/2026-12-22-pre-launch-review.md`):
   security hardening, household vehicles shared, one fuel and reminder math, odometer
-  checks, /support page. No schema change. Deployed.
-- Checks on `main`: check-mobile-api 320, check-account 143, check-purchases 59,
-  check-reminders 49, check-household 15, `npm test` 48, `npm run test:reminders` 49.
+  checks, /support page. Deployed.
+- `main` is ahead of production: service detail API (migration `20261222085309_service_detail`:
+  `clientId` and `oilQuarts` on ServiceEntry) and `POST /api/webhooks/app-store`. NOT deployed.
+- Checks on `main`: check-mobile-api 430, check-account 144, check-purchases 120,
+  check-reminders 49, check-household 15, `npm test` 78, `npm run test:reminders` 49.
 
 ## Next action
-1. Not done from the review: App Store Server Notifications endpoint; quota on the web
-   scan action; retry protection on service POST (needs a column); CI does not run the checks.
+1. Deploy `main` when Jamison says so (README Deploy; this one has a migration).
+2. Not done from the review: quota on the web scan action; CI does not run the checks.
+3. After the App Store Connect record exists: paste the notifications URL (README).
 
 ## Gotchas
 - A push to `main` does not deploy. Follow the Deploy section of the README.
