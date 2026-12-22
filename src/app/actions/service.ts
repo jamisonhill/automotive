@@ -7,7 +7,7 @@ import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { deleteReceiptFile, saveReceiptUpload } from "@/lib/receipts";
-import { advanceMatchingReminders } from "@/lib/reminder-advance";
+import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
 import { formDataToObject, serviceSchema } from "@/lib/validators";
 
 /*
@@ -112,13 +112,19 @@ export async function createServiceEntry(
       },
     });
 
-    // Persistently advance any matching active reminder forward. Forward-only;
-    // custom serviceTypes are skipped inside the helper. Runs on the same tx.
-    await advanceMatchingReminders(
+    // Bring matching reminders in step with the history (see
+    // src/lib/reminder-advance.ts; custom serviceTypes are skipped inside
+    // the helper). Same transaction as the entry itself.
+    await syncRemindersWithServiceHistory(
       vehicleId,
-      parsed.serviceType,
-      parsed.odometer,
-      parsed.performedAt,
+      {
+        before: null,
+        after: {
+          serviceType: parsed.serviceType,
+          odometer: parsed.odometer,
+          performedAt: parsed.performedAt,
+        },
+      },
       tx
     );
   });
@@ -209,18 +215,21 @@ export async function updateServiceEntry(
     data: { miles: parsed.odometer, recordedAt: parsed.performedAt },
   });
 
-  // Phase 6b: advance matching reminders. Forward-only by design — if the
-  // user lowers mileage or backdates the entry, the reminder stays put.
-  // Known limitation: changing serviceType (or deleting the entry, see
-  // below) does NOT roll back a previously-advanced reminder. Reverting
-  // would require rescanning the full ServiceEntry history. Rare enough
-  // that the user can fix it by editing the reminder by hand.
-  await advanceMatchingReminders(
-    vehicleId,
-    parsed.serviceType,
-    parsed.odometer,
-    parsed.performedAt
-  );
+  // Re-derive matching reminders from the corrected history. Passing the
+  // entry as it was BEFORE the edit is what lets a fixed typo (185,540 ->
+  // 85,540) or a changed service type pull the reminder back.
+  await syncRemindersWithServiceHistory(vehicleId, {
+    before: {
+      serviceType: original.serviceType,
+      odometer: original.odometer,
+      performedAt: original.performedAt,
+    },
+    after: {
+      serviceType: parsed.serviceType,
+      odometer: parsed.odometer,
+      performedAt: parsed.performedAt,
+    },
+  });
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);
@@ -246,10 +255,22 @@ export async function deleteServiceEntry(vehicleId: string, entryId: string) {
   });
   await prisma.serviceEntry.delete({ where: { id: entryId } });
 
+  // Any reminder that was counting from this entry falls back to the latest
+  // remaining entry of the same type (or to "last done unknown").
+  await syncRemindersWithServiceHistory(vehicleId, {
+    before: {
+      serviceType: entry.serviceType,
+      odometer: entry.odometer,
+      performedAt: entry.performedAt,
+    },
+    after: null,
+  });
+
   // Best-effort: remove the receipt file from disk.
   await deleteReceiptFile(entry.receiptPath);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);
+  revalidatePath(`/vehicles/${vehicleId}/reminders`);
   redirect(`/vehicles/${vehicleId}/service`);
 }

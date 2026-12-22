@@ -3,7 +3,7 @@ import { apiAuth } from "@/lib/api-auth";
 import { apiError, parseJsonBody, serviceBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
 import { deleteReceiptFile } from "@/lib/receipts";
-import { advanceMatchingReminders } from "@/lib/reminder-advance";
+import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
 import { getServiceTypeById, serviceLabel } from "@/lib/service-types";
 
 /*
@@ -110,18 +110,21 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
     data: { miles: input.odometer, recordedAt: input.performedAt },
   });
 
-  // Forward-only reminder advance, exactly like the web. Known limitation
-  // (shared with the web): lowering the mileage or changing the service type
-  // does not roll a previously advanced reminder back.
-  await advanceMatchingReminders(vehicleId, input.serviceType, input.odometer, input.performedAt);
+  // Re-derive the matching reminders from the corrected history. Passing the
+  // entry as it was BEFORE the edit is what lets a fixed typo (185,540 ->
+  // 85,540) or a changed service type pull the reminder back.
+  await syncRemindersWithServiceHistory(vehicleId, {
+    before: { serviceType: original.serviceType, odometer: original.odometer, performedAt: original.performedAt },
+    after: { serviceType: input.serviceType, odometer: input.odometer, performedAt: input.performedAt },
+  });
 
   return Response.json({ ok: true });
 }
 
 /**
  * DELETE → remove the entry, its odometer reading, and its receipt file.
- * Member+. Like the web, deleting does not roll back a reminder that this
- * entry advanced.
+ * Member+. Reminders that were counting from this entry fall back to the
+ * latest remaining entry of the same type (or to "last done unknown").
  */
 export async function DELETE(_req: Request, { params }: RouteContext): Promise<Response> {
   const auth = await apiAuth();
@@ -139,6 +142,13 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
   // Drop the linked odometer reading so we don't leave a dangling row.
   await prisma.odometerReading.deleteMany({ where: { sourceId: entryId, source: "service" } });
   await prisma.serviceEntry.delete({ where: { id: entryId } });
+
+  // The entry is gone: any reminder that was counting from it must stop
+  // (think of an entry logged on the wrong vehicle and then deleted).
+  await syncRemindersWithServiceHistory(vehicleId, {
+    before: { serviceType: entry.serviceType, odometer: entry.odometer, performedAt: entry.performedAt },
+    after: null,
+  });
 
   // Best-effort: remove the receipt file from disk (never throws).
   await deleteReceiptFile(entry.receiptPath);

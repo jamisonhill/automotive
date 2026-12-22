@@ -1,60 +1,109 @@
 import type { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
-import { latestServiceEntry, mergeLastDone, type LastDone } from "@/lib/reminders";
+import {
+  lastDoneAfterServiceChange,
+  latestServiceEntry,
+  mergeLastDone,
+  type LastDone,
+  type ServicePoint,
+} from "@/lib/reminders";
 
 /*
- * advanceMatchingReminders — when a ServiceEntry is created or updated,
- * persistently advance any active Reminder that tracks the same
- * serviceType. We update lastDoneMiles and lastDoneAt only when the new
- * value is strictly greater than what's stored, so a service-entry edit
- * that lowers mileage or backdates the time can never regress a reminder.
+ * Keeping a reminder's saved "last done" in step with service history.
  *
- * Why two updateMany calls instead of one:
- *   Each dimension (miles vs at) needs its own forward-only filter.
- *   Prisma's updateMany can't express a per-row CASE that mixes both
- *   conditions, so we run them as two single-statement updates. Doing the
- *   forward-only check in SQL (rather than read-then-write) avoids a race
- *   window when two saves happen in quick succession.
+ * Whenever a service entry is created, edited or deleted, call
+ * syncRemindersWithServiceHistory() AFTER the write. It re-derives the saved
+ * last-done (miles and date) of every reminder that tracks the affected
+ * service type from the entries that are left.
  *
- * Custom service entries are skipped: every "custom" entry refers to a
- * different thing, so no reminder will ever match by serviceType anyway.
+ * It replaces advanceMatchingReminders(), which only ever moved a reminder
+ * FORWARD. That made one typo permanent: an oil change logged at 185,540
+ * instead of 85,540 pushed the reminder to 185,540, and correcting or deleting
+ * the entry never pulled it back — the 5,000-mile reminder then stayed quiet
+ * for 100,000 miles. Same story for an entry logged on the wrong vehicle and
+ * then deleted.
+ *
+ * The decision itself (what to keep, what to throw away, and the limits of
+ * guessing which values came from an entry) is the pure function
+ * lastDoneAfterServiceChange() in src/lib/reminders.ts — read its comment.
  */
-export async function advanceMatchingReminders(
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+/** The parts of a service entry that matter to reminders. */
+export interface ServiceSnapshot {
+  serviceType: string;
+  odometer: number;
+  performedAt: Date;
+}
+
+/**
+ * Re-derive saved last-done values after a service entry changed.
+ *
+ * @param vehicleId the vehicle the entry belongs to
+ * @param change.before the entry as it was BEFORE the write (edit/delete);
+ *                      null when the entry was just created
+ * @param change.after  the entry as it is AFTER the write (create/edit);
+ *                      null when it was just deleted
+ * @param db pass the transaction client when the service write happens inside
+ *           a transaction, so the entry write and the reminder update succeed
+ *           or fail together
+ *
+ * Paused reminders are kept in step too, so they are right when un-paused.
+ * "custom" entries are skipped: every custom entry is a different job, so no
+ * reminder matches them by type.
+ *
+ * What could go wrong: two saves landing at the same moment could each read
+ * the history before the other's write. The loser's reminder would be one
+ * step behind until the next service change — and the status shown to users
+ * is still right in the meantime, because reading a status always re-checks
+ * the service history (see loadReminderStatuses).
+ */
+export async function syncRemindersWithServiceHistory(
   vehicleId: string,
-  serviceType: string,
-  odometer: number,
-  performedAt: Date,
-  // Accept a transaction client so the caller can make the service write +
-  // odometer write + reminder advance atomic (Phase 6 concurrency fix, C.2b).
-  // Defaults to the shared client for standalone calls. Safe on SQLite and
-  // Postgres alike — both honor transactions.
-  db: Prisma.TransactionClient | typeof prisma = prisma
+  change: { before: ServiceSnapshot | null; after: ServiceSnapshot | null },
+  db: Db = prisma,
 ): Promise<void> {
-  // Custom entries don't share a serviceType with anything else.
-  if (serviceType === "custom") return;
+  // An edit can change the service type, so up to two types are affected:
+  // the old one (which lost an entry) and the new one (which gained one).
+  const affectedTypes = new Set<string>();
+  if (change.before) affectedTypes.add(change.before.serviceType);
+  if (change.after) affectedTypes.add(change.after.serviceType);
+  affectedTypes.delete("custom");
 
-  // Bump lastDoneMiles forward only.
-  await db.reminder.updateMany({
-    where: {
-      vehicleId,
-      serviceType,
-      isActive: true,
-      OR: [{ lastDoneMiles: null }, { lastDoneMiles: { lt: odometer } }],
-    },
-    data: { lastDoneMiles: odometer },
-  });
+  for (const serviceType of affectedTypes) {
+    const reminders = await db.reminder.findMany({
+      where: { vehicleId, serviceType },
+      select: { id: true, lastDoneMiles: true, lastDoneAt: true },
+    });
+    if (reminders.length === 0) continue;
 
-  // Bump lastDoneAt forward only.
-  await db.reminder.updateMany({
-    where: {
-      vehicleId,
-      serviceType,
-      isActive: true,
-      OR: [{ lastDoneAt: null }, { lastDoneAt: { lt: performedAt } }],
-    },
-    data: { lastDoneAt: performedAt },
-  });
+    // The matching entries as they stand NOW (after the caller's write).
+    const remaining: ServicePoint[] = await db.serviceEntry.findMany({
+      where: { vehicleId, serviceType },
+      select: { performedAt: true, odometer: true },
+    });
+
+    // The old version of the entry only counts as "removed" from this type if
+    // it used to be of this type.
+    const removed: ServicePoint | null =
+      change.before && change.before.serviceType === serviceType
+        ? { performedAt: change.before.performedAt, odometer: change.before.odometer }
+        : null;
+
+    for (const reminder of reminders) {
+      const saved: LastDone = { miles: reminder.lastDoneMiles, at: reminder.lastDoneAt };
+      const next = lastDoneAfterServiceChange(saved, remaining, removed);
+      const unchanged =
+        next.miles === saved.miles && (next.at?.getTime() ?? null) === (saved.at?.getTime() ?? null);
+      if (unchanged) continue;
+      await db.reminder.update({
+        where: { id: reminder.id },
+        data: { lastDoneMiles: next.miles, lastDoneAt: next.at },
+      });
+    }
+  }
 }
 
 /**
@@ -73,7 +122,7 @@ export async function initialLastDone(
   vehicleId: string,
   serviceType: string | null | undefined,
   supplied: LastDone,
-  db: Prisma.TransactionClient | typeof prisma = prisma,
+  db: Db = prisma,
 ): Promise<LastDone> {
   if (!serviceType || serviceType === "custom") return supplied;
   const entries = await db.serviceEntry.findMany({
