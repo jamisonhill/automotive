@@ -1,29 +1,71 @@
+import { z } from "zod";
+
 import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { apiError, parseJsonBody, reminderCompleteBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
+import { loadVehicleReminderStatus } from "@/lib/reminder-status";
+import { reminderJson } from "@/lib/reminders";
 
 /**
  * POST /api/v1/vehicles/:vehicleId/reminders/:reminderId/complete → "I did
  * this" without logging a service entry. Member+.
  *
- * Sets the reminder's lastDoneAt / lastDoneMiles, which restarts its interval:
- *   - doneAt defaults to now;
- *   - miles defaults to the vehicle's current mileage (its latest odometer
- *     reading). If the vehicle has no reading at all and none was sent,
- *     lastDoneMiles is left as it was rather than guessed.
+ * REQUEST — a JSON body, every field optional (an empty body is fine):
+ *   { "doneAt": "2026-12-20T15:00:00Z",   // when; default = now
+ *     "miles": 85540 }                    // odometer then; default below
+ * or, to UNDO a mark-done, send back the `previous` object from its response:
+ *   { "restore": { "lastDoneMiles": 80500, "lastDoneAt": "2026-06-01T00:00:00.000Z" } }
+ *   (both keys required; either may be null to put "unknown" back)
  *
- * Unlike advanceMatchingReminders (src/lib/reminder-advance.ts), which only
- * ever moves a reminder FORWARD, this writes exactly what was sent — it is an
- * explicit user action, so it can also be used to correct a wrong date.
+ * Rules:
+ *   - doneAt may not be in the future (one day of slack for time zones).
+ *   - miles, when omitted, defaults to the same odometer ESTIMATE the reminder
+ *     math uses (a recent reading as-is; an older one projected forward). The
+ *     response says which via `applied.milesSource` — when it is "stale" or
+ *     "projected" the phone should offer to correct the number. With no
+ *     reading at all the saved miles are left alone ("unchanged").
+ *   - `restore` cannot be combined with doneAt/miles.
+ *
+ * RESPONSE 200:
+ *   { "ok": true,
+ *     "previous": { "lastDoneMiles": 80500, "lastDoneAt": "2026-06-01T00:00:00.000Z" },
+ *     "applied":  { "lastDoneMiles": 85540, "lastDoneAt": "2026-12-20T15:00:00.000Z",
+ *                   "milesSource": "provided" },
+ *     "reminder": { ...the reminder as GET /reminders returns it, after the change } }
+ *   `previous` is what was SAVED on the reminder before this call — exactly
+ *   what `restore` writes back. milesSource is one of "provided" | "observed"
+ *   | "projected" | "stale" | "unchanged" | "restored".
+ *
+ * Heads-up for clients: a reminder's effective last-done is the more recent
+ * of this saved mark and the latest matching service entry (rule 1 in
+ * src/lib/reminders.ts). Marking done with a date OLDER than (or the same day
+ * as) the latest logged service saves fine but does not change the status —
+ * read `reminder` in the response to see what is in effect.
  *
  * Notification / snooze fields (lastNotified*, snoozedUntil, snoozedAtMiles)
- * are deliberately NOT touched, because advanceMatchingReminders doesn't
- * touch them either when a matching service is logged. Nothing needs
- * clearing today: the notification sweep dedupes on the reminder's due
- * target, which changes as soon as lastDone* changes. If the helper ever
- * starts clearing them, do the same here.
+ * are deliberately not touched. Nothing needs clearing: the sweep dedupes on
+ * the last-done a reminder counts from, which changes as soon as this writes.
  */
+
+// The shared schema covers doneAt/miles. `restore` is added here, in the
+// route, because it only exists for this endpoint.
+const restoreSchema = z.object({
+  lastDoneMiles: z.number().int().min(0).max(5_000_000).nullable(),
+  lastDoneAt: z
+    .string({ invalid_type_error: "Dates must be ISO 8601 strings." })
+    .trim()
+    .min(1, "A date is required.")
+    .pipe(z.coerce.date({ errorMap: () => ({ message: "Invalid date." }) }))
+    .nullable(),
+});
+const bodySchema = reminderCompleteBodySchema.extend({
+  restore: z.preprocess((value) => (value === null ? undefined : value), restoreSchema.optional()),
+});
+
+/** How far past "now" a doneAt may be before we call it a mistake. */
+const FUTURE_SLACK_MS = 24 * 60 * 60 * 1000;
+
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ vehicleId: string; reminderId: string }> },
@@ -37,35 +79,79 @@ export async function POST(
     return new Response("Not found", { status: 404 });
   }
 
-  // Both fields are optional, so an empty body is fine here.
-  const input = await parseJsonBody(req, reminderCompleteBodySchema, { allowEmpty: true });
+  // Every field is optional, so an empty body is fine here.
+  const input = await parseJsonBody(req, bodySchema, { allowEmpty: true });
   if (input instanceof Response) return input;
+
+  const now = new Date();
+  if (input.restore && (input.doneAt != null || input.miles != null)) {
+    return apiError("Send either restore, or doneAt/miles — not both.", 400);
+  }
+  // A date well in the future is a typo (2027 for 2026); saved as-is it would
+  // keep the reminder quiet for an extra year.
+  if (input.doneAt && input.doneAt.getTime() > now.getTime() + FUTURE_SLACK_MS) {
+    return apiError("doneAt: The date can't be in the future.", 400);
+  }
 
   const reminder = await prisma.reminder.findFirst({
     where: { id: reminderId, vehicleId },
-    select: { id: true },
+    select: { id: true, lastDoneMiles: true, lastDoneAt: true },
   });
   if (!reminder) return apiError("Reminder not found.", 404);
 
-  // Mileage to stamp: what the client sent, else the latest known reading.
-  let doneMiles: number | null = input.miles ?? null;
-  if (doneMiles == null) {
-    const latestReading = await prisma.odometerReading.findFirst({
-      where: { vehicleId },
-      orderBy: { recordedAt: "desc" },
-      select: { miles: true },
-    });
-    doneMiles = latestReading?.miles ?? null;
+  // What is saved right now — returned so the phone can offer Undo.
+  const previous = {
+    lastDoneMiles: reminder.lastDoneMiles,
+    lastDoneAt: reminder.lastDoneAt?.toISOString() ?? null,
+  };
+
+  let nextMiles: number | null;
+  let nextAt: Date | null;
+  let milesSource: "provided" | "observed" | "projected" | "stale" | "unchanged" | "restored";
+
+  if (input.restore) {
+    // Undo: write back exactly what the caller was given as `previous`.
+    nextMiles = input.restore.lastDoneMiles;
+    nextAt = input.restore.lastDoneAt;
+    milesSource = "restored";
+  } else {
+    nextAt = input.doneAt ?? now;
+    if (input.miles != null) {
+      nextMiles = input.miles;
+      milesSource = "provided";
+    } else {
+      // No mileage sent: use the same odometer estimate the reminder math
+      // uses, and say how trustworthy it is.
+      const { odometer } = await loadVehicleReminderStatus(vehicleId, { now });
+      if (odometer.miles != null) {
+        nextMiles = odometer.miles;
+        milesSource = odometer.confidence;
+      } else {
+        // No reading at all: don't guess, leave the saved miles as they were.
+        nextMiles = reminder.lastDoneMiles;
+        milesSource = "unchanged";
+      }
+    }
   }
 
   await prisma.reminder.update({
     where: { id: reminderId },
-    data: {
-      lastDoneAt: input.doneAt ?? new Date(),
-      // Spread-in conditionally: with no mileage known, leave the column alone.
-      ...(doneMiles != null ? { lastDoneMiles: doneMiles } : {}),
-    },
+    data: { lastDoneAt: nextAt, lastDoneMiles: nextMiles },
   });
 
-  return Response.json({ ok: true });
+  // Re-read through the shared loader so the response shows the status the
+  // phone will see everywhere else.
+  const after = await loadVehicleReminderStatus(vehicleId, { now });
+  const computed = after.reminders.find((c) => c.reminder.id === reminderId);
+
+  return Response.json({
+    ok: true,
+    previous,
+    applied: {
+      lastDoneMiles: nextMiles,
+      lastDoneAt: nextAt?.toISOString() ?? null,
+      milesSource,
+    },
+    reminder: computed ? reminderJson(computed) : null,
+  });
 }

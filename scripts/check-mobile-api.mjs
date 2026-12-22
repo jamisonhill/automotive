@@ -696,7 +696,24 @@ async function main() {
   expect401("POST /complete without a token is 401", await call("POST", completePath, { body: {} }));
   expectNoAccess("POST /complete as a user with no access is 404", await call("POST", completePath, { token: stranger.token, body: {} }));
   const beforeComplete = Date.now();
-  expect("POST /complete with an empty body marks the reminder done", await call("POST", completePath, { token: owner.token, body: {} }), 200, (b) => b.ok === true);
+  expect400(
+    "POST /complete with a doneAt in the future is 400",
+    await call("POST", completePath, { token: owner.token, body: { doneAt: new Date(Date.now() + 3 * 86_400_000).toISOString() } }),
+    "future",
+  );
+  expect(
+    "POST /complete with an empty body marks the reminder done and returns previous / applied / reminder",
+    await call("POST", completePath, { token: owner.token, body: {} }),
+    200,
+    (b) =>
+      b.ok === true &&
+      // What was saved before, so the phone can offer Undo...
+      b.previous.lastDoneMiles === null && b.previous.lastDoneAt === reminderPatch.lastDoneAt &&
+      // ...what was written, and where the mileage came from...
+      typeof b.applied.lastDoneAt === "string" && b.applied.milesSource === "observed" &&
+      // ...and the reminder as every other endpoint now reports it.
+      b.reminder.id === inspectionReminder && b.reminder.status === "ok",
+  );
   const inspectionAfterComplete = (await listReminders()).find((r) => r.id === inspectionReminder);
   const currentMilesNow = (await detail()).vehicle.currentMiles;
   check(
@@ -715,6 +732,16 @@ async function main() {
     JSON.stringify(inspectionExplicit),
   );
   expect("POST /complete with no body at all is 200", await call("POST", completePath, { token: owner.token }), 200);
+  expect(
+    "POST /complete with restore writes the given values back (Undo)",
+    await call("POST", completePath, { token: owner.token, body: { restore: { lastDoneMiles: 51234, lastDoneAt: explicitDoneAt } } }),
+    200,
+    (b) => b.applied.milesSource === "restored" && b.reminder.lastDoneMiles === 51234 && b.reminder.lastDoneAt === explicitDoneAt,
+  );
+  expect400(
+    "POST /complete with restore AND miles is 400",
+    await call("POST", completePath, { token: owner.token, body: { restore: { lastDoneMiles: 1, lastDoneAt: null }, miles: 2 } }),
+  );
 
   expect401("DELETE /reminders/:id without a token is 401", await call("DELETE", `${base}/reminders/${pausedReminder}`));
   expectNoAccess("DELETE /reminders/:id as a user with no access is 404", await call("DELETE", `${base}/reminders/${pausedReminder}`, { token: stranger.token }));
