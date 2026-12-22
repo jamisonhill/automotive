@@ -1282,7 +1282,7 @@ async function runChecks() {
       );
       expect(
         "DELETE /api/v1/account still refuses a shared-household owner with 409 owns_shared_household",
-        await call("DELETE", "/api/v1/account", { token: erin.token }),
+        await call("DELETE", "/api/v1/account", { token: erin.token, body: { password: PASSWORD } }),
         409,
         (b) => b.ok === false && b.code === "owns_shared_household" && typeof b.message === "string" && exactKeys(b, ["ok", "code", "message"]),
       );
@@ -1322,6 +1322,34 @@ async function runChecks() {
   // -------------------------------------------------------------------------
   console.log("\n# account deletion (DELETE /api/v1/account)");
   expect401("DELETE /account without auth is 401", await call("DELETE", "/api/v1/account"));
+  expect401("DELETE /account without auth is 401 even with a password in the body", await call("DELETE", "/api/v1/account", { body: { password: PASSWORD } }));
+  // The password is required: a token alone must not be enough to wipe an account.
+  expect(
+    "DELETE /account with a token but no body is 400 password_required",
+    await call("DELETE", "/api/v1/account", { token: alice.token }),
+    400,
+    (b) => b.ok === false && b.code === "password_required" && typeof b.message === "string",
+  );
+  expect(
+    "DELETE /account with an empty password is 400 password_required",
+    await call("DELETE", "/api/v1/account", { token: alice.token, body: { password: "" } }),
+    400,
+    (b) => b.code === "password_required",
+  );
+  expect(
+    "DELETE /account with a body that is not JSON is 400 password_required",
+    await call("DELETE", "/api/v1/account", { token: alice.token, rawBody: "password=nope" }),
+    400,
+    (b) => b.code === "password_required",
+  );
+  expect(
+    "DELETE /account with the wrong password is 403 wrong_password",
+    await call("DELETE", "/api/v1/account", { token: alice.token, body: { password: "not-the-password" } }),
+    403,
+    (b) => b.ok === false && b.code === "wrong_password" && typeof b.message === "string",
+  );
+  expect("after those refusals the account still exists and the token still works", await call("GET", "/api/v1/me", { token: alice.token }), 200);
+  if (hasDatabase) check("side effect: the user row is still there", count("User", `id = ${literal(alice.userId)}`) === 1);
   if (!hasDatabase || !SCRATCH_DATA_DIR) {
     skip("account deletion removes rows and files", "set SCRATCH_DB and SCRATCH_DATA_DIR");
   } else {
@@ -1341,7 +1369,7 @@ async function runChecks() {
 
     expect(
       "DELETE /account returns exactly { ok: true }",
-      await call("DELETE", "/api/v1/account", { token: alice.token }),
+      await call("DELETE", "/api/v1/account", { token: alice.token, body: { password: PASSWORD } }),
       200,
       (b) => JSON.stringify(b) === '{"ok":true}',
     );
@@ -1365,6 +1393,16 @@ async function runChecks() {
     );
     check("the other user's photo file is intact (same bytes)", existsSync(bobFile) && readFileSync(bobFile).equals(bobPhotoBytes));
     expect401("the deleted user's token no longer works", await call("GET", "/api/v1/me", { token: alice.token }));
+
+    // Wrong passwords are limited per account (10 per 15 minutes), so a
+    // stolen token can't be used to guess the password here.
+    const guesser = await signUpWithTokens("guesser");
+    const guesses = [];
+    for (let attempt = 1; attempt <= 11; attempt += 1) {
+      guesses.push((await call("DELETE", "/api/v1/account", { token: guesser.token, body: { password: `guess-${attempt}` } })).status);
+    }
+    check("10 wrong passwords are each 403, the 11th is 429", guesses.slice(0, 10).every((status) => status === 403) && guesses[10] === 429, guesses.join(","));
+    check("side effect: the guessed-at account still exists", count("User", `id = ${literal(guesser.userId)}`) === 1);
   }
 
   // -------------------------------------------------------------------------
