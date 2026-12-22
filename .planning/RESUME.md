@@ -5,10 +5,10 @@
 **Tree:** clean · **Branch:** `main`
 
 ## State
-- Production (owl-host-1) runs image e8daf426 = `main` d79ee78 (2026-12-22). Live at domelight.obedworks.com and garage.obedworks.com.
+- Live at domelight.obedworks.com and garage.obedworks.com (owl-host-1).
 - `main` adds the review fixes (garage-mobile `docs/reviews/2026-12-22-pre-launch-review.md`):
   security hardening, household vehicles shared, one fuel and reminder math, odometer
-  checks, /support page. Deployed.
+  checks, /support page. Deployed 2026-12-22.
 - Production runs image ee04cabf = `main` cd20d11: service detail API (migration
   `20261222085309_service_detail`) and `POST /api/webhooks/app-store`. `main` is one commit
   ahead (ce4c390, quieter sweep log); not urgent, deploy with the next change.
