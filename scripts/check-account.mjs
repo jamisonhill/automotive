@@ -104,6 +104,16 @@ function skip(name, reason) {
 // ---------------------------------------------------------------------------
 
 /**
+ * This script's fixtures aren't in mileage order (it tests accounts, not
+ * odometers), and the server now questions out-of-order readings unless the
+ * request confirms them. So every fuel, service and odometer write says so.
+ */
+function withOdometerConfirmed(urlPath, body) {
+  const carriesReading = /\/(fuel|service|odometer)(\/[^/]+)?$/.test(urlPath);
+  return carriesReading && body && typeof body === "object" ? { confirmOdometer: true, ...body } : body;
+}
+
+/**
  * One JSON API call. Returns { status, body, headers } where body is parsed
  * JSON when the response is JSON, else the raw text.
  */
@@ -116,7 +126,7 @@ async function call(method, urlPath, { token, body, rawBody, cookie } = {}) {
     method,
     headers,
     redirect: "manual",
-    body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
+    body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(withOdometerConfirmed(urlPath, body)) : undefined,
   });
   const text = await response.text();
   let parsed = text;

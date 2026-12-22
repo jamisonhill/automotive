@@ -63,6 +63,12 @@ function skip(name, reason) {
   console.log(`SKIP  ${name}  (${reason})`);
 }
 
+/** Add `confirmOdometer: true` to writes that carry an odometer reading. */
+function withOdometerConfirmed(path, body) {
+  const carriesReading = /\/(fuel|service|odometer)(\/[^/]+)?$/.test(path);
+  return carriesReading && body && typeof body === "object" ? { confirmOdometer: true, ...body } : body;
+}
+
 async function call(method, path, { token, body } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -70,7 +76,11 @@ async function call(method, path, { token, body } = {}) {
   const response = await fetch(`${API}${path}`, {
     method,
     headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    // This script logs wrong mileages on purpose (a typo is what it tests the
+    // reminders against). The server now questions such readings unless the
+    // request confirms them, so every fuel, service and odometer write here
+    // says "yes, I mean it".
+    body: body !== undefined ? JSON.stringify(withOdometerConfirmed(path, body)) : undefined,
   });
   const text = await response.text();
   let parsed = text;

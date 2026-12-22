@@ -1030,7 +1030,9 @@ async function main() {
   // Uses two fresh vehicles on the second account so the numbers are exact.
   // ---------------------------------------------------------------------
   console.log("\n# fuel math + insights");
-  const mathUser = stranger.token;
+  // Its own account: the free plan allows two vehicles, and the stranger
+  // account needs its allowance for the photo checks further down.
+  const mathUser = (await signUp("math")).token;
   const newVehicle = async (nickname) =>
     expect(
       `POST /vehicles creates "${nickname}"`,
