@@ -23,13 +23,20 @@
  * Prints PASS / FAIL per check and exits non-zero if anything failed.
  * No dependencies: Node's built-in fetch (and node:sqlite for SCRATCH_DB).
  *
- * What could go wrong running it: the signup route is rate-limited per IP
- * (10/hour, in memory), so after about five runs against one server process
- * signups start returning 429 — restart the dev server to reset.
+ * What could go wrong running it: the signup and login routes are rate-limited
+ * per client IP (in memory). The script sends a random private address in the
+ * cf-connecting-ip header on each run so repeated local runs do not trip those
+ * limits. (Only a server that is NOT behind Cloudflare trusts that header from
+ * a client — i.e. local dev.) If you still see 429s, restart the dev server.
  */
+
+import { createHash, randomBytes } from "node:crypto";
 
 const API = (process.env.API ?? "http://localhost:3997").replace(/\/$/, "");
 const SCRATCH_DB = process.env.SCRATCH_DB ?? null;
+const PASSWORD = "Check-mobile-api-9xQ!";
+// One pretend client address per run — see the header comment on rate limits.
+const RUN_IP = `10.${randomBytes(1)[0]}.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
 
 let passed = 0;
 let failed = 0;
@@ -55,8 +62,8 @@ function skip(name, reason) {
  * One HTTP call. Returns { status, body } where body is parsed JSON when the
  * response is JSON, else the raw text (the "no access" 404 is plain text).
  */
-async function call(method, path, { token, body, rawBody } = {}) {
-  const headers = {};
+async function call(method, path, { token, body, rawBody, ip = RUN_IP } = {}) {
+  const headers = { "cf-connecting-ip": ip };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined || rawBody !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API}${path}`, {
@@ -113,13 +120,18 @@ const expect401 = (name, result) => expect(name, result, 401, (b) => b.ok === fa
 async function signUp(label) {
   const email = `check-${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
   const result = await call("POST", "/api/v1/auth/signup", {
-    body: { email, password: "Check-mobile-api-9xQ!" },
+    body: { email, password: PASSWORD },
   });
   if (result.status !== 200 && result.status !== 201) {
     throw new Error(`Signup failed for ${email}: ${show(result)}`);
   }
   if (!result.body.accessToken) throw new Error(`Signup returned no accessToken: ${show(result)}`);
-  return { email, token: result.body.accessToken, userId: result.body.user?.id ?? null };
+  return {
+    email,
+    token: result.body.accessToken,
+    refreshToken: result.body.refreshToken,
+    userId: result.body.user?.id ?? null,
+  };
 }
 
 /** Open the scratch SQLite file, or null when SCRATCH_DB isn't set/usable. */
@@ -164,6 +176,78 @@ async function main() {
     );
   } else {
     skip("spoofed x-user-id checks", "signup did not return a user id");
+  }
+
+  // ---------------------------------------------------------------------
+  // Refresh-token rotation.
+  // A phone trades its refresh token for a new pair every ~15 minutes. Each
+  // token works once. Three situations matter:
+  //   - a retry moments after a rotation (the first answer got lost) must
+  //     work, or bad reception would sign people out;
+  //   - two requests sent at the same instant must not confuse the server;
+  //   - a token presented long after it was rotated means it leaked, and the
+  //     whole family (every token descended from that login) is revoked.
+  // ---------------------------------------------------------------------
+  console.log("\n# refresh tokens");
+  {
+    const refresh = (refreshToken) => call("POST", "/api/v1/auth/refresh", { body: { refreshToken } });
+    const login = async () =>
+      (await call("POST", "/api/v1/auth/login", { body: { email: owner.email, password: PASSWORD } })).body.refreshToken;
+    const isPair = (b) => b.ok === true && typeof b.accessToken === "string" && typeof b.refreshToken === "string";
+
+    // Normal rotation, then a retry with the SAME token straight away.
+    const first = await login();
+    const rotated = expect("POST /auth/refresh rotates a refresh token", await refresh(first), 200, isPair);
+    const retried = expect(
+      "retrying with the just-rotated token (lost response) still works",
+      await refresh(first),
+      200,
+      (b) => isPair(b) && b.refreshToken !== rotated.body.refreshToken,
+    );
+    expect(
+      "the access token from the retry is accepted",
+      await call("GET", "/api/v1/me", { token: retried.body.accessToken }),
+      200,
+    );
+    expect("…and the retry did not revoke the family: the first successor still works", await refresh(rotated.body.refreshToken), 200, isPair);
+
+    // Two requests at the same instant with one token.
+    const racing = await login();
+    const [raceA, raceB] = await Promise.all([refresh(racing), refresh(racing)]);
+    check(
+      "two simultaneous uses of one token: both answered, with different successors",
+      raceA.status === 200 && raceB.status === 200 && raceA.body.refreshToken !== raceB.body.refreshToken,
+      `${raceA.status} / ${raceB.status}`,
+    );
+    if (database) {
+      // Only ONE of the two may have claimed the token (set usedAt); the other
+      // must have gone down the "retry" path. Either way the family has exactly
+      // the original plus two successors, and nothing was revoked.
+      const hashOf = (raw) => createHash("sha256").update(raw).digest("hex");
+      const original = database.prepare("SELECT familyId, usedAt FROM RefreshToken WHERE tokenHash = ?").get(hashOf(racing));
+      const family = database.prepare("SELECT usedAt, revokedAt FROM RefreshToken WHERE familyId = ?").all(original.familyId);
+      check(
+        "side effect: the raced token is marked used once; family = original + 2 successors, none revoked",
+        original.usedAt !== null && family.length === 3 && family.filter((row) => row.usedAt !== null).length === 1 && family.every((row) => row.revokedAt === null),
+        JSON.stringify(family),
+      );
+
+      // Reuse OUTSIDE the grace window. We can't wait a minute in a check, so
+      // move the "used at" time of the rotated token five minutes into the past.
+      const leaked = await login();
+      const successor = expect("rotate a token that will then be replayed late", await refresh(leaked), 200, isPair).body.refreshToken;
+      database.prepare("UPDATE RefreshToken SET usedAt = ? WHERE tokenHash = ?").run(Date.now() - 5 * 60 * 1000, hashOf(leaked));
+      expect401("a token replayed long after it was rotated is refused", await refresh(leaked));
+      expect401("…and that revoked the whole family: its successor is refused too", await refresh(successor));
+      const leakedFamily = database
+        .prepare("SELECT COUNT(*) AS n FROM RefreshToken WHERE revokedAt IS NULL AND familyId = (SELECT familyId FROM RefreshToken WHERE tokenHash = ?)")
+        .get(hashOf(leaked));
+      check("side effect: no token in the replayed family is still live", Number(leakedFamily.n) === 0, `${leakedFamily.n} live`);
+    } else {
+      skip("refresh: single claim and late-replay revocation", "set SCRATCH_DB");
+    }
+    expect401("an unknown refresh token is refused", await refresh("not-a-real-refresh-token"));
+    check("the original access token is unaffected by all of the above", (await call("GET", "/api/v1/me", { token: owner.token })).status === 200);
   }
 
   // ---------------------------------------------------------------------
