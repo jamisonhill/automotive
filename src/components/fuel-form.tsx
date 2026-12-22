@@ -10,9 +10,11 @@ import { AiScanExplanation } from "@/components/ai-scan-explanation";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LocalDateField } from "@/components/local-date-field";
 import { Textarea } from "@/components/ui/textarea";
 import type { FormAction } from "@/lib/form-state";
 import { resizeImageForOcr } from "@/lib/image-resize";
+import { toLocalDateTimeInput } from "@/lib/local-datetime";
 import { cn } from "@/lib/utils";
 
 /*
@@ -55,30 +57,12 @@ interface FuelFormProps {
   aiConsent: boolean;
 }
 
-// Format a Date for <input type="datetime-local"> (yyyy-mm-ddThh:mm, local).
-function dateTimeInputValue(d: Date | null | undefined): string {
-  if (!d) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
-    d.getDate()
-  )}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 export function FuelForm({
   action,
   defaults,
   submitLabel,
   aiConsent,
 }: FuelFormProps) {
-  // SSR-stable seed for the datetime field: empty for new entries, the
-  // persisted value for edits. We avoid `new Date()` here because it
-  // produces different values during SSR vs. hydration, which aborts
-  // hydration of this client component. For new entries the timestamp
-  // is set when the user snaps a photo, or they can enter it manually.
-  const seededFilledAt = defaults?.filledAt
-    ? dateTimeInputValue(defaults.filledAt)
-    : "";
-
   // Controlled state for the three derivable fields. As the user edits any
   // two, the third auto-fills. The user can also just type all three.
   const [gallons, setGallons] = useState<string>(
@@ -90,11 +74,19 @@ export function FuelForm({
   const [pricePerGallon, setPricePerGallon] = useState<string>(
     defaults?.pricePerGallon != null ? String(defaults.pricePerGallon) : ""
   );
-  // Default octane to 87 — user almost always uses regular grade.
+  // Octane starts BLANK on a new entry. It used to default to "87", which
+  // was then saved with every fill-up whether or not the person had looked
+  // at it — so the octane column was full of 87s nobody had entered. A pump
+  // scan still fills it in when the photo shows the grade.
   const [octane, setOctane] = useState<string>(
-    defaults?.octane != null ? String(defaults.octane) : "87"
+    defaults?.octane != null ? String(defaults.octane) : ""
   );
-  const [filledAt, setFilledAt] = useState<string>(seededFilledAt);
+  // The "When" field as the person sees it ("yyyy-mm-ddThh:mm" in THEIR time
+  // zone). Starts empty on purpose: <LocalDateField> fills it in once the
+  // page is running in the browser, because the server doesn't know the
+  // person's zone (see local-date-field.tsx). Empty for a new entry until a
+  // photo is snapped or a time is typed.
+  const [filledAt, setFilledAt] = useState<string>("");
   const [station, setStation] = useState<string>(defaults?.station ?? "");
 
   const [ocrError, setOcrError] = useState<string | null>(null);
@@ -160,7 +152,7 @@ export function FuelForm({
     e.target.value = "";
 
     // Photo accept = fill timestamp. Still editable.
-    setFilledAt(dateTimeInputValue(new Date()));
+    setFilledAt(toLocalDateTimeInput(new Date()));
     setOcrError(null);
     setOcrNote(null);
     setScanDeclined(false);
@@ -352,12 +344,15 @@ export function FuelForm({
 
         <Section title="Fill-up">
           <Field label="When" required>
-            <Input
-              type="datetime-local"
+            {/* Submits a UTC instant through a hidden field — the server
+                never sees a time without a zone. */}
+            <LocalDateField
               name="filledAt"
+              kind="datetime"
               required
+              defaultValue={defaults?.filledAt}
               value={filledAt}
-              onChange={(e) => setFilledAt(e.target.value)}
+              onValueChange={setFilledAt}
             />
             <FieldError name="filledAt" />
           </Field>

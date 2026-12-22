@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/page-header";
 import { prisma } from "@/lib/db";
+import { loadVehicleReminderStatus } from "@/lib/reminder-status";
 import { requireUserId } from "@/lib/session";
 import {
-  computeReminderStatus,
   urgencySortKey,
   type ReminderComputed,
   type ReminderStatus,
@@ -19,10 +19,11 @@ import {
  * Reminders list. Active reminders rendered first, sorted by urgency
  * (overdue at the top); paused reminders below in a quieter section.
  *
- * For each active reminder we compute the live status from:
- *   - Reminder row (intervals + manual lastDone overrides)
- *   - All matching ServiceEntry rows (auto-advance source)
- *   - Vehicle's most-recent odometer (drives miles-remaining)
+ * Status comes from loadVehicleReminderStatus (src/lib/reminder-status.ts),
+ * which combines:
+ *   - Reminder row (intervals + saved last-done)
+ *   - The latest matching ServiceEntry (last-done follows service history)
+ *   - The vehicle's odometer estimate (drives miles-remaining)
  */
 export default async function RemindersPage({
   params,
@@ -40,50 +41,15 @@ export default async function RemindersPage({
       make: true,
       model: true,
       nickname: true,
-      odometerReadings: {
-        orderBy: { recordedAt: "desc" },
-        take: 1,
-        select: { miles: true },
-      },
     },
   });
   if (!vehicle) notFound();
-  const currentMiles = vehicle.odometerReadings[0]?.miles ?? null;
 
-  // Pull every reminder + every service entry in one round-trip; we
-  // group in memory. Reminder volume per vehicle is small (≤ 20 even
-  // for diligent owners), so this is cheap.
-  const [reminders, serviceEntries] = await Promise.all([
-    prisma.reminder.findMany({
-      where: { vehicleId: id },
-      orderBy: { label: "asc" },
-    }),
-    prisma.serviceEntry.findMany({
-      where: { vehicleId: id },
-      orderBy: { performedAt: "desc" },
-      select: { serviceType: true, performedAt: true, odometer: true },
-    }),
-  ]);
-
-  // Index service entries by serviceType so each reminder can pull its
-  // matching slice in O(1) rather than rescanning the full list.
-  const serviceByType = new Map<
-    string,
-    { performedAt: Date; odometer: number }[]
-  >();
-  for (const e of serviceEntries) {
-    const list = serviceByType.get(e.serviceType) ?? [];
-    list.push({ performedAt: e.performedAt, odometer: e.odometer });
-    serviceByType.set(e.serviceType, list);
-  }
-
-  const computed = reminders.map((r) =>
-    computeReminderStatus(
-      r,
-      r.serviceType ? (serviceByType.get(r.serviceType) ?? []) : [],
-      currentMiles
-    )
-  );
+  // Status for every reminder (paused ones included) from the shared loader —
+  // the same one the phone API and the email sweep use, so this page can
+  // never show a different status than they do. It reads the reminders, the
+  // matching service entries and the odometer estimate for us.
+  const { reminders: computed } = await loadVehicleReminderStatus(id);
 
   const active = computed
     .filter((c) => c.reminder.isActive)
@@ -199,7 +165,8 @@ function ReminderRow({
   computed: ReminderComputed;
   paused?: boolean;
 }) {
-  const { reminder, milesRemaining, daysRemaining, status } = computed;
+  const { reminder, milesRemaining, daysRemaining, status, mileageBlocked } =
+    computed;
 
   return (
     <Link
@@ -219,7 +186,7 @@ function ReminderRow({
             {!paused && <StatusPill status={status} />}
           </div>
           <p className="mt-1 text-xs text-fg-secondary">
-            {describeRemaining(milesRemaining, daysRemaining)}
+            {describeRemaining(milesRemaining, daysRemaining, mileageBlocked)}
             {describeInterval(
               reminder.intervalMiles,
               reminder.intervalMonths
@@ -276,7 +243,10 @@ function StatusPill({ status }: { status: ReminderStatus }) {
  */
 function describeRemaining(
   miles: number | null,
-  days: number | null
+  days: number | null,
+  // Set when the mileage side was left out because the odometer reading is
+  // missing ("unknown") or too old to trust ("stale").
+  mileageBlocked: "stale" | "unknown" | null = null
 ): string {
   const parts: string[] = [];
   if (miles != null) {
@@ -295,6 +265,8 @@ function describeRemaining(
       parts.push(`${days} days`);
     }
   }
+  // Say so rather than quietly showing only the date side (or nothing).
+  if (mileageBlocked != null) parts.push("update odometer for mileage");
   if (parts.length === 0) return "No last-done data yet";
   return parts.join(" · ");
 }

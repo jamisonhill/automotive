@@ -1,5 +1,16 @@
 import { z } from "zod";
 
+import {
+  eventDate,
+  fuelCostRule,
+  gallonsRule,
+  LIMITS,
+  octaneRule,
+  odometerRule,
+  pricePerGallonRule,
+  serviceCostRule,
+} from "./field-rules";
+
 /*
  * Zod schemas for forms.
  *
@@ -14,23 +25,54 @@ import { z } from "zod";
  *
  * Schemas are used both server-side (in server actions) so client and server
  * stay in lockstep.
+ *
+ * The LIMITS (largest odometer, gallons, cost, octane range, "not in the
+ * future") come from ./field-rules, which the phone API's schemas in
+ * api-validators.ts use too — so the web and the phone accept and refuse
+ * exactly the same values.
+ *
+ * DATES. The date inputs on the fuel, service, tire, pressure and tread forms
+ * are converted to a full UTC instant in the BROWSER before submit (see
+ * src/components/local-date-field.tsx), and `whenField` below refuses a
+ * date-time that has no time zone. The server never has to guess which zone
+ * "2026-12-20T23:00" was typed in.
  */
 
 const blankToUndef = (v: unknown) =>
   typeof v === "string" && v.trim() === "" ? undefined : v ?? undefined;
 
 const optStr = z.preprocess(blankToUndef, z.string().optional());
-const optInt = z.preprocess(blankToUndef, z.coerce.number().int().optional());
+// Every whole-number column in the database is a 32-bit integer (max about
+// 2.1 billion). Without an upper bound a typo like 99999999999 passes
+// validation and then crashes the save. 5,000,000 is far above any real
+// mileage, month count or rating and far below the column's limit.
+const optInt = z.preprocess(
+  blankToUndef,
+  z.coerce.number().int().min(-LIMITS.maxOdometer).max(LIMITS.maxOdometer).optional()
+);
 const optNonNegInt = z.preprocess(
   blankToUndef,
-  z.coerce.number().int().min(0).optional()
+  z.coerce.number().int().min(0).max(LIMITS.maxOdometer).optional()
 );
 const optFloat = z.preprocess(blankToUndef, z.coerce.number().optional());
+// Dollar amounts with no more specific rule (purchase price, tire-set cost).
+const MAX_DOLLARS = 10_000_000;
 const optNonNegFloat = z.preprocess(
   blankToUndef,
-  z.coerce.number().min(0).optional()
+  z.coerce.number().min(0).max(MAX_DOLLARS).optional()
 );
 const optDate = z.preprocess(blankToUndef, z.coerce.date().optional());
+
+// A required whole-mile reading. Blank becomes "missing" first: on its own,
+// z.coerce.number() turns "" into 0 and would happily save an odometer of 0.
+const reqMiles = z.preprocess(blankToUndef, odometerRule(z.coerce.number()));
+// Optional service-entry cost ($0 allowed, capped).
+const optServiceCost = z.preprocess(
+  blankToUndef,
+  serviceCostRule(z.coerce.number()).optional()
+);
+// A required "when did this happen": a zoned instant, at most a day ahead.
+const whenField = z.preprocess(blankToUndef, eventDate);
 
 // =============================================================================
 // Vehicle
@@ -87,7 +129,7 @@ const optPadMm = z.preprocess(
 
 export const baselineSchema = z.object({
   // The only required field — everything else can be filled in later.
-  mileageAtBaseline: z.coerce.number().int().min(0),
+  mileageAtBaseline: reqMiles,
 
   // Tires
   treadFL: optTread,
@@ -140,21 +182,22 @@ export type BaselineInput = z.infer<typeof baselineSchema>;
 // =============================================================================
 export const fuelSchema = z.object({
   // Required.
-  filledAt: z.coerce.date(),
-  odometer: z.coerce.number().int().min(0),
-  gallons: z.coerce.number().positive(),
+  filledAt: whenField,
+  odometer: reqMiles,
+  gallons: z.preprocess(blankToUndef, gallonsRule(z.coerce.number())),
 
   // Optional cost fields. The form auto-derives the third from the other two
   // (if you fill in any two), but we accept whatever the user gave us.
-  totalCost: z.preprocess(blankToUndef, z.coerce.number().min(0).optional()),
+  // Blank = unknown. A typed 0 is refused (see fuelCostRule for why).
+  totalCost: z.preprocess(blankToUndef, fuelCostRule(z.coerce.number()).optional()),
   pricePerGallon: z.preprocess(
     blankToUndef,
-    z.coerce.number().min(0).optional()
+    pricePerGallonRule(z.coerce.number()).optional()
   ),
 
   octane: z.preprocess(
     blankToUndef,
-    z.coerce.number().int().min(50).max(120).optional()
+    octaneRule(z.coerce.number()).optional()
   ),
   station: optStr,
 
@@ -177,8 +220,8 @@ export type FuelInput = z.infer<typeof fuelSchema>;
 // Odometer (manual reading between fills/services)
 // =============================================================================
 export const odometerSchema = z.object({
-  miles: z.coerce.number().int().min(0),
-  recordedAt: z.coerce.date(),
+  miles: reqMiles,
+  recordedAt: whenField,
 });
 
 export type OdometerInput = z.infer<typeof odometerSchema>;
@@ -200,8 +243,8 @@ export const serviceSchema = z
     // Required when serviceType === "custom" — validated in superRefine below.
     customLabel: optStr,
 
-    performedAt: z.coerce.date(),
-    odometer: z.coerce.number().int().min(0),
+    performedAt: whenField,
+    odometer: reqMiles,
 
     // Part info
     partBrand: optStr,
@@ -217,9 +260,9 @@ export const serviceSchema = z
     warrantyMiles: optNonNegInt,
 
     // Costs
-    partsCost: optNonNegFloat,
-    laborCost: optNonNegFloat,
-    totalCost: optNonNegFloat,
+    partsCost: optServiceCost,
+    laborCost: optServiceCost,
+    totalCost: optServiceCost,
 
     // Where the work was done
     diy: z.preprocess(
@@ -305,8 +348,8 @@ export const tireSetSchema = z.object({
   treadwear: optNonNegInt, // UTQG treadwear rating
 
   // Required install context
-  installedAt: z.coerce.date(),
-  installMileage: z.coerce.number().int().min(0),
+  installedAt: whenField,
+  installMileage: reqMiles,
 
   // Optional purchase / financial info
   cost: optNonNegFloat,
@@ -327,8 +370,8 @@ export type TireSetInput = z.infer<typeof tireSetSchema>;
 // edit because it's a discrete event the user takes when they swap
 // tires off the car (sold, worn out, switching seasonal, etc.).
 export const tireSetRemovalSchema = z.object({
-  removedAt: z.coerce.date(),
-  removeMileage: z.coerce.number().int().min(0),
+  removedAt: whenField,
+  removeMileage: reqMiles,
   removeReason: z.preprocess(
     blankToUndef,
     z.enum(["worn", "damage", "upgrade", "seasonal"]).optional()
@@ -360,7 +403,7 @@ const optAmbientF = z.preprocess(
 export const pressureLogSchema = z
   .object({
     // Required: when this check happened
-    recordedAt: z.coerce.date(),
+    recordedAt: whenField,
 
     // Optional outdoor temperature at the time of the reading. Cold-fill PSI
     // is the manufacturer spec, so ambient context is useful.
@@ -418,13 +461,13 @@ const reqTread = z.coerce.number().int().min(0).max(20);
 export const treadDepthLogSchema = z.object({
   // Required: when this reading was taken. Mirrors the recordedAt pattern
   // used by every other event-style entity (fuel, service, pressure).
-  recordedAt: z.coerce.date(),
+  recordedAt: whenField,
 
   // Required: odometer at time of measurement. Authoritative for the
   // replacement-projection regression — without a mileage we can't fit
   // the line. The action also mirrors this to the OdometerReading
   // timeline so the canonical mileage feed picks it up.
-  mileage: z.coerce.number().int().min(0),
+  mileage: reqMiles,
 
   // All 4 corners required. The DB model has them as non-null Ints, and
   // a partial reading would silently break the min-corner regression

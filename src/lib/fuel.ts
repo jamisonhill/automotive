@@ -1,205 +1,290 @@
-import type { FuelEntry } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { computeTrips, deriveFuelAmounts } from "@/lib/fuel-core";
 
 /*
- * Fuel calculations.
+ * Fuel WRITES — the database side of fill-ups.
  *
- * MPG model:
- *   - "Anchor" = a fuel entry that's a full fill OR a missedFill marker.
- *     Anchors define the start/end of a measurable trip.
- *   - When you save a new full fill: tripMiles = newOdo - lastAnchorOdo.
- *     tripGallons = sum of gallons from entries strictly after lastAnchor up to
- *     and including the new entry (so partial fills' gallons get counted in
- *     the next full fill's MPG, which is the correct accounting).
- *   - Partial fills: gallons recorded but no MPG for that entry.
- *   - missedFill=true: user is admitting "I forgot to log the previous fill,
- *     so MPG since some unknown earlier point is bogus." We don't compute
- *     MPG for this entry, and we DO use it as the new anchor for future
- *     entries (so subsequent entries don't get tainted by the gap).
+ * The math (what a trip is, when MPG is null, cost per mile) lives in
+ * src/lib/fuel-core.ts, which is pure and unit-tested. This file is the only
+ * place that saves fill-ups, and both the phone API and the web forms call
+ * it, so the two cannot drift apart.
  *
- * Cost per mile:
- *   total fuel cost / total miles between first and last anchor (excluding
- *   trips where we don't have MPG, since those gallons can't be attributed).
+ * Saving a fill-up is really three writes:
+ *   1. the FuelEntry row itself,
+ *   2. its "mirror" row in OdometerReading (so current mileage stays right),
+ *   3. tripMiles / tripMpg on this fill-up AND on others — inserting, moving
+ *      or deleting one fill-up can change the trip of the fill-ups after it.
+ *
+ * All three happen inside ONE database transaction. Either all of them are
+ * saved or none are. Before, they were three separate statements: if the
+ * second failed, the phone got a 500, retried with the same clientId, was told
+ * "already saved" and the odometer row and MPG were never written.
+ *
+ * What could go wrong:
+ *   - The transaction takes too long and Prisma aborts it. The default limit
+ *     is 5 seconds; a vehicle with thousands of fill-ups on a slow disk could
+ *     get close, so WRITE_TRANSACTION raises it to 15. Nothing is saved when
+ *     that happens and the caller sees an error — safe to retry.
+ *   - SQLite allows one writer at a time. A second write waits (up to
+ *     maxWait) for the first to finish instead of failing.
  */
 
-interface ComputeArgs {
-  vehicleId: string;
-  newOdometer: number;
-  newGallons: number;
-  newFilledAt: Date;
+/** A Prisma client that is inside a transaction. */
+export type Tx = Prisma.TransactionClient;
+
+/** Limits for the multi-step write transactions in this app. */
+export const WRITE_TRANSACTION = { maxWait: 5_000, timeout: 15_000 } as const;
+
+/** What the caller supplies for a fill-up, already validated. */
+export interface FuelWriteInput {
+  filledAt: Date;
+  odometer: number;
+  gallons: number;
+  pricePerGallon?: number;
+  totalCost?: number;
+  /**
+   * `undefined` on an UPDATE means "leave the stored octane alone" (the phone's
+   * edit screen doesn't send it); `null` clears it.
+   */
+  octane?: number | null;
+  station?: string;
   partialFill: boolean;
   missedFill: boolean;
-  excludeEntryId?: string; // when recomputing during edit, skip this row
+  notes?: string;
 }
 
-interface TripStats {
-  tripMiles: number | null;
-  tripMpg: number | null;
-}
+// -----------------------------------------------------------------------------
+// Building blocks (each takes the transaction it should run in)
+// -----------------------------------------------------------------------------
 
 /**
- * Compute trip miles + trip MPG for a fuel entry being created or updated.
- * Reads the prior fuel history from the DB.
- */
-export async function computeTripStats(args: ComputeArgs): Promise<TripStats> {
-  // Partial fills and missed fills don't get an MPG — early out.
-  if (args.partialFill || args.missedFill) {
-    return { tripMiles: null, tripMpg: null };
-  }
-
-  // Find the most recent anchor strictly before this entry's filledAt.
-  // An anchor is a full fill (partialFill=false) regardless of missedFill —
-  // missedFill resets the trip, but the missedFill entry IS the anchor for
-  // what comes after.
-  const lastAnchor = await prisma.fuelEntry.findFirst({
-    where: {
-      vehicleId: args.vehicleId,
-      filledAt: { lt: args.newFilledAt },
-      partialFill: false,
-      ...(args.excludeEntryId ? { NOT: { id: args.excludeEntryId } } : {}),
-    },
-    orderBy: { filledAt: "desc" },
-  });
-
-  // No prior anchor → first full fill, can't compute MPG yet.
-  if (!lastAnchor) return { tripMiles: null, tripMpg: null };
-
-  // Note: a missedFill anchor is still a valid starting point. missedFill
-  // only means the trip ENDING at that entry is unknowable; the tank was
-  // still filled full there, so miles and gallons since it are both known.
-
-  const tripMiles = args.newOdometer - lastAnchor.odometer;
-  if (tripMiles <= 0) {
-    // Out-of-order entry or odometer typo — don't fabricate MPG.
-    return { tripMiles: null, tripMpg: null };
-  }
-
-  // Sum gallons of all entries between lastAnchor (exclusive) and now.
-  // These would be partial fills that contributed to consumption since the
-  // last full fill. Their gallons count toward this fill's MPG.
-  const interim = await prisma.fuelEntry.findMany({
-    where: {
-      vehicleId: args.vehicleId,
-      filledAt: { gt: lastAnchor.filledAt, lt: args.newFilledAt },
-      ...(args.excludeEntryId ? { NOT: { id: args.excludeEntryId } } : {}),
-    },
-    select: { gallons: true },
-  });
-  const interimGallons = interim.reduce((sum, e) => sum + e.gallons, 0);
-  const totalGallons = interimGallons + args.newGallons;
-  if (totalGallons <= 0) return { tripMiles: null, tripMpg: null };
-
-  return {
-    tripMiles,
-    tripMpg: tripMiles / totalGallons,
-  };
-}
-
-/**
- * After a fuel entry is created/edited/deleted, the entry that immediately
- * follows it in time may need its tripMiles/tripMpg recomputed (because its
- * "last anchor" or interim gallons may have changed).
+ * Recompute tripMiles / tripMpg for EVERY fill-up of a vehicle and store the
+ * ones that changed.
  *
- * For correctness we recompute every entry from `since` forward. For
- * personal use this is at most a few hundred rows per vehicle and runs in
- * a single transaction.
+ * Recomputing the whole vehicle (instead of "from this date forward") is
+ * simpler to get right, heals rows written under older rules the next time
+ * anything is saved, and is cheap: one read plus an update only for rows whose
+ * numbers actually moved — usually one or two.
  */
-export async function recomputeFuelMpgFrom(
-  vehicleId: string,
-  since: Date
-): Promise<void> {
-  const downstream = await prisma.fuelEntry.findMany({
-    where: { vehicleId, filledAt: { gte: since } },
-    orderBy: { filledAt: "asc" },
+export async function recomputeFuelMpg(db: Tx, vehicleId: string): Promise<void> {
+  const entries = await db.fuelEntry.findMany({
+    where: { vehicleId },
+    // createdAt breaks ties so two fills with the same timestamp always sort
+    // the same way.
+    orderBy: [{ filledAt: "asc" }, { createdAt: "asc" }],
+    select: {
+      id: true,
+      filledAt: true,
+      odometer: true,
+      gallons: true,
+      totalCost: true,
+      partialFill: true,
+      missedFill: true,
+      tripMiles: true,
+      tripMpg: true,
+    },
   });
 
-  for (const e of downstream) {
-    const stats = await computeTripStats({
+  const trips = computeTrips(entries);
+  for (let index = 0; index < entries.length; index += 1) {
+    const stored = entries[index];
+    const fresh = trips[index];
+    if (stored.tripMiles === fresh.tripMiles && sameNumber(stored.tripMpg, fresh.tripMpg)) continue;
+    await db.fuelEntry.update({
+      where: { id: stored.id },
+      data: { tripMiles: fresh.tripMiles, tripMpg: fresh.tripMpg },
+    });
+  }
+}
+
+/** Equal, allowing for the tiny rounding a float picks up in the database. */
+function sameNumber(a: number | null, b: number | null): boolean {
+  if (a === null || b === null) return a === b;
+  return Math.abs(a - b) < 1e-9;
+}
+
+/**
+ * Make sure a fill-up / service entry has exactly ONE odometer row that
+ * matches it. Creates the row when it is missing (that is the repair for a
+ * half-finished save from before writes were transactional), updates it when
+ * it is stale, and removes extras.
+ */
+export async function syncOdometerMirror(
+  db: Tx,
+  mirror: { vehicleId: string; source: "fuel" | "service"; sourceId: string; miles: number; recordedAt: Date },
+): Promise<void> {
+  const rows = await db.odometerReading.findMany({
+    where: { source: mirror.source, sourceId: mirror.sourceId },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, vehicleId: true, miles: true, recordedAt: true },
+  });
+
+  if (rows.length === 0) {
+    await db.odometerReading.create({ data: mirror });
+    return;
+  }
+  const [keep, ...extras] = rows;
+  if (
+    keep.vehicleId !== mirror.vehicleId ||
+    keep.miles !== mirror.miles ||
+    keep.recordedAt.getTime() !== mirror.recordedAt.getTime()
+  ) {
+    await db.odometerReading.update({
+      where: { id: keep.id },
+      data: { vehicleId: mirror.vehicleId, miles: mirror.miles, recordedAt: mirror.recordedAt },
+    });
+  }
+  if (extras.length > 0) {
+    await db.odometerReading.deleteMany({ where: { id: { in: extras.map((row) => row.id) } } });
+  }
+}
+
+/** The stored money fields, rounded the one shared way. */
+function moneyFields(input: FuelWriteInput): { pricePerGallon: number | null; totalCost: number | null } {
+  const amounts = deriveFuelAmounts({
+    gallons: input.gallons,
+    pricePerGallon: input.pricePerGallon ?? undefined,
+    totalCost: input.totalCost ?? undefined,
+  });
+  return { pricePerGallon: amounts.pricePerGallon ?? null, totalCost: amounts.totalCost ?? null };
+}
+
+// -----------------------------------------------------------------------------
+// The three writes
+// -----------------------------------------------------------------------------
+
+/**
+ * Save a new fill-up. Returns its id.
+ *
+ * `clientId` is the phone's own id for the entry. The database refuses a
+ * second row with the same (vehicle, clientId), which surfaces here as a
+ * Prisma P2002 error for the caller to handle (see the fuel POST route).
+ */
+export async function saveNewFuelEntry(
+  vehicleId: string,
+  input: FuelWriteInput,
+  clientId: string | null = null,
+): Promise<string> {
+  return prisma.$transaction(async (tx) => {
+    const created = await tx.fuelEntry.create({
+      data: {
+        vehicleId,
+        filledAt: input.filledAt,
+        odometer: input.odometer,
+        gallons: input.gallons,
+        ...moneyFields(input),
+        octane: input.octane ?? null,
+        station: input.station ?? null,
+        partialFill: input.partialFill,
+        missedFill: input.missedFill,
+        notes: input.notes ?? null,
+        clientId,
+        // tripMiles / tripMpg are filled in by recomputeFuelMpg just below.
+      },
+      select: { id: true },
+    });
+    await syncOdometerMirror(tx, {
       vehicleId,
-      newOdometer: e.odometer,
-      newGallons: e.gallons,
-      newFilledAt: e.filledAt,
-      partialFill: e.partialFill,
-      missedFill: e.missedFill,
-      excludeEntryId: e.id,
+      source: "fuel",
+      sourceId: created.id,
+      miles: input.odometer,
+      recordedAt: input.filledAt,
     });
-    await prisma.fuelEntry.update({
-      where: { id: e.id },
-      data: { tripMiles: stats.tripMiles, tripMpg: stats.tripMpg },
-    });
-  }
+    await recomputeFuelMpg(tx, vehicleId);
+    return created.id;
+  }, WRITE_TRANSACTION);
 }
 
-// =============================================================================
-// Aggregate stats for the fuel page header
-// =============================================================================
-
-export interface FuelStats {
-  lifetimeMpg: number | null;
-  lastMpg: number | null;
-  lastFilledAt: Date | null;
-  totalSpent: number;
-  costPerMile: number | null;
-  totalGallons: number;
-  totalMiles: number | null;
-  fillCount: number;
+/** Save an edit to an existing fill-up (the caller has checked it exists). */
+export async function saveFuelEntryEdit(vehicleId: string, entryId: string, input: FuelWriteInput): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.fuelEntry.update({
+      where: { id: entryId },
+      data: {
+        filledAt: input.filledAt,
+        odometer: input.odometer,
+        gallons: input.gallons,
+        ...moneyFields(input),
+        // undefined = "don't touch this column" in Prisma.
+        octane: input.octane,
+        station: input.station ?? null,
+        partialFill: input.partialFill,
+        missedFill: input.missedFill,
+        notes: input.notes ?? null,
+      },
+    });
+    await syncOdometerMirror(tx, {
+      vehicleId,
+      source: "fuel",
+      sourceId: entryId,
+      miles: input.odometer,
+      recordedAt: input.filledAt,
+    });
+    await recomputeFuelMpg(tx, vehicleId);
+  }, WRITE_TRANSACTION);
 }
 
-export function summarize(entries: FuelEntry[]): FuelStats {
-  if (entries.length === 0) {
-    return {
-      lifetimeMpg: null,
-      lastMpg: null,
-      lastFilledAt: null,
-      totalSpent: 0,
-      costPerMile: null,
-      totalGallons: 0,
-      totalMiles: null,
-      fillCount: 0,
-    };
-  }
+/** Delete a fill-up, its odometer row, and fix the MPG of what remains. */
+export async function removeFuelEntry(vehicleId: string, entryId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.odometerReading.deleteMany({ where: { sourceId: entryId, source: "fuel" } });
+    await tx.fuelEntry.delete({ where: { id: entryId } });
+    await recomputeFuelMpg(tx, vehicleId);
+  }, WRITE_TRANSACTION);
+}
 
-  // Sort newest first so [0] is the most recent fill.
-  const sorted = [...entries].sort(
-    (a, b) => b.filledAt.getTime() - a.filledAt.getTime()
-  );
-  const newest = sorted[0];
+/**
+ * Check an already-saved fill-up and repair what is missing: its odometer
+ * row and the vehicle's MPG numbers.
+ *
+ * Called when the phone re-sends an entry we already have (same clientId).
+ * Answering "already saved" is only true if ALL of it was saved; an entry
+ * created before writes were transactional may have lost its odometer row.
+ */
+export async function repairFuelEntry(vehicleId: string, entryId: string): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const entry = await tx.fuelEntry.findFirst({
+      where: { id: entryId, vehicleId },
+      select: { odometer: true, filledAt: true },
+    });
+    if (!entry) return; // deleted in the meantime — nothing to repair
+    await syncOdometerMirror(tx, {
+      vehicleId,
+      source: "fuel",
+      sourceId: entryId,
+      miles: entry.odometer,
+      recordedAt: entry.filledAt,
+    });
+    await recomputeFuelMpg(tx, vehicleId);
+  }, WRITE_TRANSACTION);
+}
 
-  const totalSpent = entries.reduce((s, e) => s + (e.totalCost ?? 0), 0);
-  const totalGallons = entries.reduce((s, e) => s + e.gallons, 0);
+/**
+ * Find a fill-up that is the SAME as the one about to be saved: same vehicle,
+ * same minute, same odometer, same gallons. Used when there is no clientId to
+ * go by (a double-tapped Save, a script retrying) so the second request
+ * returns the first entry instead of creating a twin. Two real fill-ups can't
+ * share an odometer reading and a minute.
+ */
+export async function findDuplicateFuelEntry(
+  vehicleId: string,
+  input: Pick<FuelWriteInput, "filledAt" | "odometer" | "gallons">,
+): Promise<string | null> {
+  const minuteStart = new Date(Math.floor(input.filledAt.getTime() / 60_000) * 60_000);
+  const minuteEnd = new Date(minuteStart.getTime() + 60_000);
+  const candidates = await prisma.fuelEntry.findMany({
+    where: { vehicleId, odometer: input.odometer, filledAt: { gte: minuteStart, lt: minuteEnd } },
+    select: { id: true, gallons: true },
+  });
+  // Gallons compared in code: a fraction can differ in its last binary digit
+  // after a round trip through the database.
+  const match = candidates.find((candidate) => Math.abs(candidate.gallons - input.gallons) < 1e-6);
+  return match?.id ?? null;
+}
 
-  // Lifetime MPG: only entries with a valid tripMpg contribute.
-  // Weight by gallons (so a 20-gallon fill counts more than a 5-gal partial).
-  const valid = entries.filter(
-    (e) => e.tripMiles != null && e.tripMpg != null && e.tripMiles > 0
-  );
-  const validMiles = valid.reduce((s, e) => s + (e.tripMiles ?? 0), 0);
-  const validGallons = valid.reduce(
-    (s, e) =>
-      // For a valid entry, the gallons that produced its tripMiles is the
-      // entry's own gallons PLUS any partial fills between the previous
-      // anchor and this entry. Since we already store the resulting MPG,
-      // we can derive validGallons = validMiles / tripMpg, summed.
-      s + (e.tripMiles && e.tripMpg ? e.tripMiles / e.tripMpg : 0),
-    0
-  );
-  const lifetimeMpg = validGallons > 0 ? validMiles / validGallons : null;
-
-  // Cost per mile: only count cost from valid trips so dollars line up
-  // with miles. Approximate fuelCost of a valid trip = $/gal × gallons-for-trip.
-  // For simplicity use overall totalSpent / lifetime miles if we have lifetime
-  // miles, else null.
-  const costPerMile = validMiles > 0 ? totalSpent / validMiles : null;
-
-  return {
-    lifetimeMpg,
-    lastMpg: newest.tripMpg ?? null,
-    lastFilledAt: newest.filledAt,
-    totalSpent,
-    costPerMile,
-    totalGallons,
-    totalMiles: validMiles > 0 ? validMiles : null,
-    fillCount: entries.length,
-  };
+/** True for Prisma's "unique constraint failed" error. */
+export function isUniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "P2002";
 }

@@ -7,6 +7,7 @@ import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LocalDateField } from "@/components/local-date-field";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { FormAction } from "@/lib/form-state";
@@ -67,26 +68,11 @@ interface ServiceFormProps {
   submitLabel: string;
 }
 
-// Format a Date for <input type="date"> (yyyy-mm-dd, local calendar day).
-// Service entries don't need wall-clock time — only the calendar day.
-function dateInputValue(d: Date | null | undefined): string {
-  if (!d) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 export function ServiceForm({
   action,
   defaults,
   submitLabel,
 }: ServiceFormProps) {
-  // SSR-stable seed for performedAt. The new-page passes `new Date()` so
-  // today is pre-filled; edit pages pass the saved value. Either way the
-  // value is server-rendered once, so hydration matches the client.
-  const seededPerformedAt = defaults?.performedAt
-    ? dateInputValue(defaults.performedAt)
-    : "";
-
   // Service type drives default category + which sections we show.
   const [serviceType, setServiceType] = useState<string>(
     defaults?.serviceType ?? ""
@@ -272,11 +258,13 @@ export function ServiceForm({
 
       <Section title="When">
         <Field label="Date" required>
-          <Input
-            type="date"
+          {/* A calendar day, stored as noon in the person's time zone and
+              submitted as a UTC instant (see local-date-field.tsx). */}
+          <LocalDateField
             name="performedAt"
+            kind="date"
             required
-            defaultValue={seededPerformedAt}
+            defaultValue={defaults?.performedAt}
           />
         </Field>
         <Field label="Odometer" required hint="Whole miles at time of service">

@@ -9,6 +9,8 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test:reminders": "node --test \"tests/reminders/*.test.mjs\"",
+    "test": "node --import ./scripts/tests/register.mjs --test \"scripts/tests/*.test.mjs\"",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",

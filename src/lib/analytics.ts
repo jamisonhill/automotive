@@ -1,36 +1,48 @@
-import type {
-  FuelEntry,
-  ServiceEntry,
-  TireSet,
-  Vehicle,
-} from "@prisma/client";
+import type { ServiceEntry, TireSet, Vehicle } from "@prisma/client";
+
+import { odometerAt, trustedReadings } from "./odometer-sanity";
 
 /*
  * Per-vehicle analytics — lifetime totals, cost-per-mile breakdown,
  * total cost of ownership.
  *
- * All math is done on a single "lifetime miles" denominator so the per-
- * dimension cost-per-mile values add up to the total. The alternative
- * (fuel cost over fuel miles, service cost over lifetime miles, etc.)
- * is more "correct" per category but produces a breakdown that no
- * longer sums to the headline. For an at-a-glance dashboard, summing
- * to the headline is more important than per-category purity.
+ * This file is pure (no database, no "@/..." imports) so the unit tests in
+ * scripts/tests/analytics.test.mjs can load it directly.
  *
- * Lifetime miles definition (in priority order):
- *   1. currentMiles - vehicle.purchaseMileage  (when both set)
- *   2. max(odometer) - min(odometer) across all OdometerReading rows
- *   3. null  (no data; analytics returns nulls for $/mi)
+ * MILES. Cost per mile is only honest when the dollars and the miles cover
+ * the same stretch of the car's life. Costs only exist for the period the
+ * person has been logging, so the miles must be LOGGED miles too:
  *
- * We do NOT amortize tire-set cost across miles-on-set — the user
- * picked "amortized" but the simplest amortization is just summing all
- * tire-set costs and dividing by lifetime miles, same shape as fuel +
- * service. Set-by-set wear math is a future enhancement (would need
- * miles-on-set per row).
+ *     logged miles = last trusted odometer reading - first trusted reading
+ *
+ * "Trusted" means in date order with out-of-order readings ignored (see
+ * trustedReadings in odometer-sanity.ts), so one typo can't become the car's
+ * mileage. We do NOT use the purchase mileage as the starting point any more:
+ * a car bought at 50,000 and first logged at 90,000 has 40,000 miles with no
+ * costs recorded, and dividing by them made everything look ten times cheaper
+ * ($700 of fuel over 5,000 logged miles is $0.14/mi, not $700 / 45,000 =
+ * $0.016/mi).
+ *
+ * FUEL cost per mile comes from fuelSummary() in fuel-core.ts — the same
+ * number the fuel page and the phone show (cost of fuel burned over measured
+ * full-to-full trips / those trips' miles). Service and tires are divided by
+ * logged miles. The total is the sum of the three per-mile figures, so the
+ * breakdown still adds up to the headline.
+ *
+ * Tire-set cost is simply summed (not amortized over miles-on-set).
+ * Known overlap, left as is: a tire set saved with a cost AND a separate
+ * "Tires (replacement)" service entry saved with a cost are two rows in two
+ * tables, so the same purchase is counted in both Tires and Service.
  */
 
 export interface AnalyticsTotals {
-  /** Lifetime miles driven on this vehicle (see definition above). */
+  /**
+   * Miles between the first and last trusted odometer readings — the stretch
+   * of driving the logged costs belong to. Null with fewer than two readings.
+   */
   lifetimeMiles: number | null;
+  /** The newest trusted odometer reading. Null when there are none. */
+  currentMiles: number | null;
   /** Sum of FuelEntry.totalCost across all fuel entries. */
   fuelTotal: number;
   /** Sum of ServiceEntry total cost (totalCost, falling back to parts+labor). */
@@ -40,7 +52,12 @@ export interface AnalyticsTotals {
   /** fuelTotal + serviceTotal + tireTotal — the operating spend. */
   operatingTotal: number;
 
-  /** Operating cost ÷ lifetime miles, broken out per category and total. */
+  /**
+   * Fuel: from fuelSummary (measured trips only). Service and tires: cost ÷
+   * logged miles. Total: the sum of the three. Total is null when a category
+   * has spending but no per-mile figure yet, because a sum that silently
+   * leaves a category out would understate the cost.
+   */
   costPerMileFuel: number | null;
   costPerMileService: number | null;
   costPerMileTires: number | null;
@@ -57,34 +74,18 @@ export interface AnalyticsTotals {
 }
 
 /**
- * Compute the lifetime miles denominator. Helper extracted so the page
- * can also surface the value as a "Lifetime miles" stat without
- * recomputing.
+ * Logged miles: last trusted reading minus first trusted reading.
+ *
+ * Example: bought at 50,000, first reading logged at 90,000, newest reading
+ * 95,000 → 5,000 (not 45,000). A stray 950,000 typo in the middle is ignored.
+ * Returns null when there are fewer than two usable readings.
  */
 export function computeLifetimeMiles(
-  vehicle: Pick<Vehicle, "purchaseMileage">,
-  odometerReadings: { miles: number }[]
+  odometerReadings: { miles: number; recordedAt: Date }[]
 ): number | null {
-  if (odometerReadings.length === 0) return null;
-
-  // Highest odometer reading is "current". We use the max across all
-  // readings (not just the latest by date) to defend against backdated
-  // entries that might be lower than older recorded miles.
-  const maxMiles = odometerReadings.reduce(
-    (m, r) => (r.miles > m ? r.miles : m),
-    0
-  );
-
-  // Prefer purchaseMileage as the floor since it's the user's stated
-  // start of ownership. Fall back to min odometer reading.
-  const minMiles =
-    vehicle.purchaseMileage ??
-    odometerReadings.reduce(
-      (m, r) => (r.miles < m ? r.miles : m),
-      odometerReadings[0].miles
-    );
-
-  const driven = maxMiles - minMiles;
+  const trusted = trustedReadings(odometerReadings);
+  if (trusted.length < 2) return null;
+  const driven = trusted[trusted.length - 1].miles - trusted[0].miles;
   return driven > 0 ? driven : null;
 }
 
@@ -98,24 +99,21 @@ function serviceEntryCost(e: Pick<ServiceEntry, "totalCost" | "partsCost" | "lab
 }
 
 export function summarizeAnalytics(input: {
-  vehicle: Pick<Vehicle, "purchaseMileage" | "purchasePrice" | "purchaseDate">;
-  odometerReadings: { miles: number }[];
-  fuelEntries: Pick<FuelEntry, "totalCost">[];
+  vehicle: Pick<Vehicle, "purchasePrice" | "purchaseDate">;
+  odometerReadings: { miles: number; recordedAt: Date }[];
+  /** From fuelSummary(allFuelEntries) — the shared fuel math. */
+  fuel: { totalSpent: number; costPerMile: number | null };
   serviceEntries: Pick<ServiceEntry, "totalCost" | "partsCost" | "laborCost">[];
   tireSets: Pick<TireSet, "cost">[];
   now?: Date;
 }): AnalyticsTotals {
   const now = input.now ?? new Date();
 
-  const lifetimeMiles = computeLifetimeMiles(
-    input.vehicle,
-    input.odometerReadings
-  );
+  const trusted = trustedReadings(input.odometerReadings);
+  const lifetimeMiles = computeLifetimeMiles(input.odometerReadings);
+  const currentMiles = trusted.length > 0 ? trusted[trusted.length - 1].miles : null;
 
-  const fuelTotal = input.fuelEntries.reduce(
-    (s, e) => s + (e.totalCost ?? 0),
-    0
-  );
+  const fuelTotal = input.fuel.totalSpent;
   const serviceTotal = input.serviceEntries.reduce(
     (s, e) => s + serviceEntryCost(e),
     0
@@ -123,9 +121,27 @@ export function summarizeAnalytics(input: {
   const tireTotal = input.tireSets.reduce((s, t) => s + (t.cost ?? 0), 0);
   const operatingTotal = fuelTotal + serviceTotal + tireTotal;
 
-  // Per-mile values only meaningful when we have a denominator.
-  const safeDiv = (n: number) =>
-    lifetimeMiles != null && lifetimeMiles > 0 ? n / lifetimeMiles : null;
+  // Service and tires: dollars over logged miles. Null without miles.
+  const perLoggedMile = (dollars: number) =>
+    lifetimeMiles != null && lifetimeMiles > 0 ? dollars / lifetimeMiles : null;
+  const costPerMileFuel = input.fuel.costPerMile;
+  const costPerMileService = perLoggedMile(serviceTotal);
+  const costPerMileTires = perLoggedMile(tireTotal);
+
+  // Total = sum of the parts. A category with no spending adds 0. A category
+  // WITH spending but no per-mile figure (fuel before the first measured
+  // trip, or anything before a second odometer reading) makes the total
+  // unknown.
+  const parts: Array<[number, number | null]> = [
+    [fuelTotal, costPerMileFuel],
+    [serviceTotal, costPerMileService],
+    [tireTotal, costPerMileTires],
+  ];
+  const missingAPart = parts.some(([dollars, perMile]) => dollars > 0 && perMile == null);
+  const costPerMileTotal =
+    missingAPart || operatingTotal <= 0
+      ? null
+      : parts.reduce((sum, [, perMile]) => sum + (perMile ?? 0), 0);
 
   const purchasePrice = input.vehicle.purchasePrice ?? null;
   const totalCostOfOwnership =
@@ -145,14 +161,15 @@ export function summarizeAnalytics(input: {
 
   return {
     lifetimeMiles,
+    currentMiles,
     fuelTotal,
     serviceTotal,
     tireTotal,
     operatingTotal,
-    costPerMileFuel: safeDiv(fuelTotal),
-    costPerMileService: safeDiv(serviceTotal),
-    costPerMileTires: safeDiv(tireTotal),
-    costPerMileTotal: safeDiv(operatingTotal),
+    costPerMileFuel,
+    costPerMileService,
+    costPerMileTires,
+    costPerMileTotal,
     purchasePrice,
     totalCostOfOwnership,
     yearsOwned,
@@ -172,10 +189,23 @@ export interface YearTotals {
   tireTotal: number;
   /** fuelTotal + serviceTotal + tireTotal. */
   operatingTotal: number;
-  /** Miles driven in this year (max - min odometer reading inside the year),
-   *  null when fewer than two readings landed in the year. */
+  /**
+   * Miles driven in this year. For a year with readings on both sides of
+   * BOTH of its ends (Jan 1 and the next Jan 1) this is the whole year, using
+   * the odometer estimated at each boundary. Otherwise it is only the part of
+   * the year that was logged (first to last reading inside the year), or null
+   * when even that isn't known. See `coversFullYear`.
+   */
   milesDriven: number | null;
-  /** operatingTotal ÷ milesDriven; null when miles unknown or zero. */
+  /** True when milesDriven is the whole calendar year. */
+  coversFullYear: boolean;
+  /**
+   * operatingTotal ÷ milesDriven, ONLY for a fully covered year. Null for the
+   * first and the current year of logging: their miles cover just part of
+   * the year, and a year of costs over a month of miles is nonsense (two
+   * readings a month and 900 miles apart with $2,400 of costs used to show
+   * $2.67/mi).
+   */
   costPerMile: number | null;
 }
 
@@ -189,6 +219,10 @@ export interface YearTotals {
  * is a simplification (a $400 set on Dec 30 is allocated entirely to
  * that year even though it'll wear into the next). For monthly trend
  * accuracy we'd need miles-on-set math; for YoY this is good enough.
+ *
+ * Time zone note: "which year" is decided in the SERVER's time zone (there is
+ * no per-user time zone stored). An entry made late on Dec 31 in a zone west
+ * of the server can land in the next year's row.
  */
 export function summarizeYearOverYear(input: {
   fuelEntries: { totalCost: number | null; filledAt: Date }[];
@@ -228,27 +262,32 @@ export function summarizeYearOverYear(input: {
     ensure(t.installedAt.getFullYear()).tires += t.cost ?? 0;
   }
 
-  // Group odometer readings by year so we can compute miles-driven-in-year.
-  const readingsByYear = new Map<number, number[]>();
-  for (const r of input.odometerReadings) {
-    const y = r.recordedAt.getFullYear();
-    const list = readingsByYear.get(y) ?? [];
-    list.push(r.miles);
-    readingsByYear.set(y, list);
-  }
+  // Trusted readings in date order (typos and out-of-order rows dropped).
+  const trusted = trustedReadings(input.odometerReadings);
 
   const result: YearTotals[] = [];
   for (const [year, totals] of byYear.entries()) {
     const operatingTotal = totals.fuel + totals.service + totals.tires;
-    const readings = readingsByYear.get(year) ?? [];
-    const milesDriven =
-      readings.length >= 2
-        ? Math.max(...readings) - Math.min(...readings)
-        : null;
+
+    // Odometer at each end of the year, estimated on a straight line between
+    // the readings either side. Null when there is no reading on one side.
+    const yearStart = new Date(year, 0, 1);
+    const yearEnd = new Date(year + 1, 0, 1);
+    const milesAtStart = odometerAt(trusted, yearStart);
+    const milesAtEnd = odometerAt(trusted, yearEnd);
+    const coversFullYear = milesAtStart != null && milesAtEnd != null;
+
+    // For a partly logged year fall back to the readings inside the year.
+    const inside = trusted.filter(
+      (r) => r.recordedAt >= yearStart && r.recordedAt < yearEnd
+    );
+    const from = milesAtStart ?? inside[0]?.miles ?? null;
+    const to = milesAtEnd ?? inside[inside.length - 1]?.miles ?? null;
+    const span = from != null && to != null ? Math.round(to - from) : null;
+    const milesDriven = span != null && span > 0 ? span : null;
+
     const costPerMile =
-      milesDriven != null && milesDriven > 0
-        ? operatingTotal / milesDriven
-        : null;
+      coversFullYear && milesDriven != null ? operatingTotal / milesDriven : null;
     result.push({
       year,
       fuelTotal: totals.fuel,
@@ -256,6 +295,7 @@ export function summarizeYearOverYear(input: {
       tireTotal: totals.tires,
       operatingTotal,
       milesDriven,
+      coversFullYear,
       costPerMile,
     });
   }

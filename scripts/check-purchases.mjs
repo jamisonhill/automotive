@@ -24,7 +24,7 @@ import { CompactSign } from "jose";
 
 // Node runs TypeScript files directly (it strips the types).
 import { APPLE_ROOT_CA_G3_PEM } from "../src/lib/app-store/apple-root.ts";
-import { StoreVerificationError, verifySignedTransaction } from "../src/lib/app-store/jws.ts";
+import { environmentMayGrantPro, StoreVerificationError, verifySignedTransaction } from "../src/lib/app-store/jws.ts";
 
 const BUNDLE = "com.obedworks.domelight";
 const MONTHLY = "com.obedworks.domelight.pro.monthly";
@@ -172,6 +172,38 @@ console.log("\nVerifier");
 }
 
 // ---------------------------------------------------------------------------
+// Which App Store environments may grant Pro
+// ---------------------------------------------------------------------------
+// Sandbox purchases are free (TestFlight, App Review, sandbox Apple IDs) and
+// Apple signs them exactly like real ones. On the production server they must
+// only count for the App Review demo account. The rule is a plain function, so
+// it can be tested here for "production" without running a production server.
+console.log("\nEnvironment rule");
+{
+  const allowed = (environment, isProductionServer, isReviewAccount) =>
+    environmentMayGrantPro({ environment, isProductionServer, isReviewAccount });
+  check("production server: a Production receipt grants Pro", allowed("Production", true, false) === true);
+  check("production server: a Sandbox receipt does NOT grant Pro to an ordinary account", allowed("Sandbox", true, false) === false);
+  check("production server: a Sandbox receipt grants Pro to an App Review account", allowed("Sandbox", true, true) === true);
+  check("production server: an Xcode receipt is never accepted, review account or not",
+    allowed("Xcode", true, false) === false && allowed("Xcode", true, true) === false);
+  check("development server: Sandbox and Xcode receipts are accepted",
+    allowed("Sandbox", false, false) === true && allowed("Xcode", false, false) === true);
+  check("development server: a Production receipt is accepted", allowed("Production", false, false) === true);
+  check("an environment we have never heard of is refused everywhere",
+    allowed("Staging", true, true) === false && allowed("Staging", false, false) === false && allowed("", false, true) === false);
+
+  // The verifier hands the environment and Apple's signing time through.
+  const signedAt = Date.now() - 5000;
+  const parsed = await verifySignedTransaction(await sign(payload({ environment: "Sandbox", signedDate: signedAt })),
+    { trustedRootPem: root.pem, bundleId: BUNDLE });
+  check("the verifier reports the receipt's environment and signedDate",
+    parsed.environment === "Sandbox" && parsed.signedDate instanceof Date && parsed.signedDate.getTime() === signedAt);
+  check("a receipt without signedDate is still read (signedDate is null)",
+    (await verifySignedTransaction(await sign(payload()), { trustedRootPem: root.pem, bundleId: BUNDLE })).signedDate === null);
+}
+
+// ---------------------------------------------------------------------------
 // The endpoint and the plan rules (needs a dev server)
 // ---------------------------------------------------------------------------
 const BASE_URL = process.env.BASE_URL;
@@ -180,10 +212,16 @@ if (!BASE_URL) {
 } else {
   console.log(`\nEndpoint (${BASE_URL})`);
 
+  // One pretend client address per run, so the per-IP signup limit (10 an
+  // hour) is not used up by running this script a few times. Only a server
+  // that is not behind Cloudflare believes this header — i.e. local dev.
+  const runIp = `10.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
+
   async function call(method, path, { token, body } = {}) {
     const response = await fetch(`${BASE_URL}${path}`, {
       method,
       headers: {
+        "cf-connecting-ip": runIp,
         ...(body ? { "content-type": "application/json" } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
@@ -248,6 +286,45 @@ if (!BASE_URL) {
   await sync(alice, [await xcodeReceipt({ originalTransactionId: subscription, purchaseDate: Date.now() + 2000, expiresDate: renewed, revocationDate: Date.now() })]);
   const refunded = await me(alice);
   check("a refunded purchase ends Pro", refunded.plan === "free" && refunded.planSource === "none");
+
+  // Replay: the phone (or anyone who kept it) still has the copy of the receipt
+  // from BEFORE the refund — same transaction, same purchase date, no
+  // revocation date. Sending it again must not bring Pro back.
+  {
+    const erin = await newAccount();
+    const purchase = randomUUID();
+    const transactionId = randomUUID();
+    const boughtAt = Date.now() - 3 * DAY;
+    const ends = Date.now() + 27 * DAY;
+    const original = { originalTransactionId: purchase, transactionId, purchaseDate: boughtAt, expiresDate: ends, signedDate: boughtAt };
+    // What Apple issues on refund: the same transaction, re-signed later, with revocationDate.
+    const refundedCopy = { ...original, revocationDate: Date.now() - 1 * DAY, signedDate: Date.now() - 1 * DAY };
+
+    check("(replay) the purchase makes the account Pro", (await sync(erin, [await xcodeReceipt(original)])).data.plan === "pro");
+    check("(replay) the refund ends Pro", (await sync(erin, [await xcodeReceipt(refundedCopy)])).data.plan === "free");
+    const replayed = await sync(erin, [await xcodeReceipt(original)]);
+    check("(replay) the pre-refund copy sent again does NOT restore Pro", replayed.status === 200 && replayed.data.plan === "free", JSON.stringify(replayed.data));
+    check("(replay) …and the profile agrees", (await me(erin)).plan === "free");
+    // A re-signed copy that still has no revocation date (newer signedDate, same purchase) doesn't either.
+    await sync(erin, [await xcodeReceipt({ ...original, signedDate: Date.now() })]);
+    check("(replay) a later-signed copy of the refunded transaction doesn't restore Pro either", (await me(erin)).plan === "free");
+    // Both copies in ONE request, stale one listed last: the later-signed refund wins.
+    await sync(erin, [await xcodeReceipt(refundedCopy), await xcodeReceipt(original)]);
+    check("(replay) refund + stale copy in one request, stale listed last: still free", (await me(erin)).plan === "free");
+
+    // The same pair arriving together on a fresh account, in either order.
+    for (const [label, order] of [["refund first", [refundedCopy, original]], ["refund last", [original, refundedCopy]]]) {
+      const fresh = await newAccount();
+      const id = randomUUID();
+      const result = await sync(fresh, await Promise.all(order.map((receipt) => xcodeReceipt({ ...receipt, originalTransactionId: id }))));
+      check(`(replay) first sync carries both copies, ${label}: the later-signed refund wins`, result.data.plan === "free", JSON.stringify(result.data));
+    }
+
+    // Not a replay: the person subscribes again after the refund. Apple reuses
+    // the original transaction ID; the new period was bought AFTER the refund.
+    const again = await sync(erin, [await xcodeReceipt({ originalTransactionId: purchase, purchaseDate: Date.now(), expiresDate: Date.now() + 30 * DAY, signedDate: Date.now() })]);
+    check("(replay) a genuinely new purchase made after the refund does give Pro again", again.data.plan === "pro", JSON.stringify(again.data));
+  }
 
   // An expired subscription gives nothing.
   const carol = await newAccount();

@@ -2,7 +2,9 @@ import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { parseJsonBody, serviceBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { advanceMatchingReminders } from "@/lib/reminder-advance";
+import { WRITE_TRANSACTION } from "@/lib/fuel";
+import { findOdometerSuspect, odometerSuspectResponse } from "@/lib/odometer-check";
+import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
 import { getServiceTypeById } from "@/lib/service-types";
 
 /**
@@ -17,6 +19,13 @@ import { getServiceTypeById } from "@/lib/service-types";
  *   - `category` is not sent; it is looked up from the catalog.
  *   - No receipt upload and none of the parts/warranty/oil detail fields —
  *     those stay null and can be filled in on the web.
+ *
+ * An odometer that doesn't fit the readings around it is refused with 400
+ * `code: "odometer_suspect"` unless the body carries `"confirmOdometer": true`
+ * (src/lib/odometer-check.ts).
+ *
+ * NOT idempotent: unlike fill-ups, ServiceEntry has no clientId column, so a
+ * retried POST creates a second entry. Fixing that needs a schema change.
  */
 export async function POST(
   req: Request,
@@ -39,6 +48,16 @@ export async function POST(
   // The catalog decides the category. Unknown ids and "custom" fall back to
   // "routine" (the catalog itself files "custom" under routine).
   const category = getServiceTypeById(input.serviceType)?.category ?? "routine";
+
+  if (!input.confirmOdometer) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: input.odometer,
+      recordedAt: input.performedAt,
+      source: "service",
+    });
+    if (suspect) return odometerSuspectResponse(suspect, input.odometer);
+  }
 
   const entryId = await prisma.$transaction(async (tx) => {
     const created = await tx.serviceEntry.create({
@@ -72,12 +91,20 @@ export async function POST(
       },
     });
 
-    // Move any active reminder tracking this service type forward
-    // (forward-only; "custom" is skipped inside the helper).
-    await advanceMatchingReminders(vehicleId, input.serviceType, input.odometer, input.performedAt, tx);
+    // Bring every reminder that tracks this service type in step with the
+    // service history, now that it has one more entry ("custom" is skipped
+    // inside the helper). Inside the transaction so both land or neither.
+    await syncRemindersWithServiceHistory(
+      vehicleId,
+      {
+        before: null,
+        after: { serviceType: input.serviceType, odometer: input.odometer, performedAt: input.performedAt },
+      },
+      tx,
+    );
 
     return created.id;
-  });
+  }, WRITE_TRANSACTION);
 
   return Response.json({ ok: true, id: entryId }, { status: 201 });
 }

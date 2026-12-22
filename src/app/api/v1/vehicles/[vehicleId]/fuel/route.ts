@@ -1,34 +1,41 @@
-import { z } from "zod";
-
 import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
+import { fuelCreateBodySchema, parseJsonBody } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { computeTripStats, recomputeFuelMpgFrom } from "@/lib/fuel";
-import { deriveFuelAmounts } from "@/lib/fuel-math";
+import {
+  findDuplicateFuelEntry,
+  isUniqueViolation,
+  repairFuelEntry,
+  saveNewFuelEntry,
+} from "@/lib/fuel";
+import { findOdometerSuspect, odometerSuspectResponse } from "@/lib/odometer-check";
 
 /**
- * POST /api/v1/vehicles/:vehicleId/fuel  — create a fill-up (mobile outbox
- * target + web). Member+ access. Idempotent on clientId so a retried offline
- * push can't duplicate. Uses the SAME deriveFuelAmounts as the client, then
- * advances matching reminders. Auth: Bearer or cookie.
+ * POST /api/v1/vehicles/:vehicleId/fuel — create a fill-up (the phone's
+ * offline outbox sends these). Member+ access. Auth: Bearer or cookie.
  *
- * Local fuel schema mirrors @garage/shared's createFuelEntrySchema — garage-app
- * is standalone until the Phase 7 monorepo move.
+ * Answers:
+ *   200 { ok: true, id, deduped: false }   saved
+ *   200 { ok: true, id, deduped: true }    we already had this entry (see below)
+ *   400 { ok: false, message }             a field is invalid
+ *   400 { ok: false, code: "odometer_suspect", ... }
+ *                                          the odometer doesn't fit the
+ *                                          readings around it; send the same
+ *                                          body again with
+ *                                          "confirmOdometer": true to save it
+ *                                          anyway (src/lib/odometer-check.ts)
+ *
+ * "Already had it" is decided two ways:
+ *   - Same clientId (the phone's own id for the entry). A retry after a lost
+ *     response lands here. We don't just answer "fine": we first make sure the
+ *     entry's odometer row exists and the MPG numbers are current, repairing
+ *     them if an earlier attempt died halfway.
+ *   - No clientId, but an entry with the same minute, odometer and gallons
+ *     exists on this vehicle. That is a double-submit, not a second fill-up.
+ *
+ * The entry, its odometer row and the MPG recompute are saved in one
+ * transaction (src/lib/fuel.ts), so a failure leaves nothing half-written.
  */
-const bodySchema = z.object({
-  filledAt: z.coerce.date(),
-  odometer: z.number().int().min(0).max(5_000_000),
-  gallons: z.number().positive().max(500),
-  pricePerGallon: z.number().positive().max(100).optional(),
-  totalCost: z.number().positive().max(10_000).optional(),
-  octane: z.number().int().min(70).max(120).optional(),
-  station: z.string().trim().max(120).optional(),
-  partialFill: z.boolean().default(false),
-  missedFill: z.boolean().default(false),
-  notes: z.string().trim().max(1000).optional(),
-  clientId: z.string().min(1).optional(),
-});
-
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ vehicleId: string }> },
@@ -43,87 +50,52 @@ export async function POST(
     return new Response("Not found", { status: 404 });
   }
 
-  let raw: unknown;
-  try { raw = await req.json(); } catch {
-    return Response.json({ ok: false, message: "Invalid request." }, { status: 400 });
-  }
-  const parsed = bodySchema.safeParse(raw);
-  if (!parsed.success) {
-    return Response.json({ ok: false, message: parsed.error.issues[0]?.message ?? "Invalid fill-up." }, { status: 400 });
-  }
-  const { clientId, ...input } = parsed.data;
+  const body = await parseJsonBody(req, fuelCreateBodySchema);
+  if (body instanceof Response) return body;
+  const { clientId, confirmOdometer, ...input } = body;
 
   // Idempotency: a prior push with this clientId already created the row.
-  if (clientId) {
+  // Verify and repair it before saying so.
+  const alreadySaved = async (): Promise<Response | null> => {
+    if (!clientId) return null;
     const existing = await prisma.fuelEntry.findUnique({
       where: { vehicleId_clientId: { vehicleId, clientId } },
       select: { id: true },
     });
-    if (existing) return Response.json({ ok: true, id: existing.id, deduped: true });
+    if (!existing) return null;
+    await repairFuelEntry(vehicleId, existing.id);
+    return Response.json({ ok: true, id: existing.id, deduped: true });
+  };
+  const earlier = await alreadySaved();
+  if (earlier) return earlier;
+
+  // No clientId to go by: is this an exact repeat of an existing entry?
+  if (!clientId) {
+    const duplicateId = await findDuplicateFuelEntry(vehicleId, input);
+    if (duplicateId) return Response.json({ ok: true, id: duplicateId, deduped: true });
   }
 
-  // Fill in the third money field from the other two, identically to the client.
-  const amounts = deriveFuelAmounts({
-    gallons: input.gallons,
-    pricePerGallon: input.pricePerGallon ?? undefined,
-    totalCost: input.totalCost ?? undefined,
-  });
-
-  // Fuel economy for this fill, from the prior anchor. Same model the web uses.
-  const stats = await computeTripStats({
-    vehicleId,
-    newOdometer: input.odometer,
-    newGallons: input.gallons,
-    newFilledAt: input.filledAt,
-    partialFill: input.partialFill,
-    missedFill: input.missedFill,
-  });
+  // Odometer sanity, unless the caller already confirmed the reading.
+  if (!confirmOdometer) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: input.odometer,
+      recordedAt: input.filledAt,
+      source: "fuel",
+    });
+    if (suspect) return odometerSuspectResponse(suspect, input.odometer);
+  }
 
   try {
-    const entry = await prisma.fuelEntry.create({
-      data: {
-        vehicleId,
-        filledAt: input.filledAt,
-        odometer: input.odometer,
-        gallons: input.gallons,
-        pricePerGallon: amounts.pricePerGallon ?? null,
-        totalCost: amounts.totalCost ?? null,
-        octane: input.octane ?? null,
-        station: input.station ?? null,
-        partialFill: input.partialFill,
-        missedFill: input.missedFill,
-        notes: input.notes ?? null,
-        tripMiles: stats.tripMiles,
-        tripMpg: stats.tripMpg,
-        clientId: clientId ?? null,
-      },
-      select: { id: true },
-    });
-
-    // Keep the odometer timeline and reminders current.
-    await prisma.odometerReading.create({
-      data: { vehicleId, miles: input.odometer, recordedAt: input.filledAt, source: "fuel", sourceId: entry.id },
-    });
-
-    // Offline entries can arrive out of order — an entry inserted BEFORE others
-    // changes their "last anchor," so recompute everything from this point
-    // forward to keep MPG correct (no-op when this is the newest entry).
-    await recomputeFuelMpgFrom(vehicleId, input.filledAt);
-
-    return Response.json({ ok: true, id: entry.id, deduped: false });
-  } catch (err) {
-    // Concurrent retry with the same clientId → return the winner.
-    if (isUnique(err) && clientId) {
-      const existing = await prisma.fuelEntry.findUnique({
-        where: { vehicleId_clientId: { vehicleId, clientId } },
-        select: { id: true },
-      });
-      if (existing) return Response.json({ ok: true, id: existing.id, deduped: true });
+    const id = await saveNewFuelEntry(vehicleId, input, clientId ?? null);
+    return Response.json({ ok: true, id, deduped: false });
+  } catch (error) {
+    // Two requests with the same clientId raced and the other one won: the
+    // database's unique rule rejected ours. Return the winner.
+    if (isUniqueViolation(error)) {
+      const winner = await alreadySaved();
+      if (winner) return winner;
     }
-    throw err;
+    throw error;
   }
-}
-
-function isUnique(err: unknown): boolean {
-  return typeof err === "object" && err !== null && "code" in err && (err as { code?: string }).code === "P2002";
 }

@@ -5,9 +5,15 @@ import { redirect } from "next/navigation";
 
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
+import { syncOdometerMirror, WRITE_TRANSACTION } from "@/lib/fuel";
+import {
+  findOdometerSuspect,
+  odometerConfirmed,
+  odometerSuspectFormState,
+} from "@/lib/odometer-check";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { deleteReceiptFile, saveReceiptUpload } from "@/lib/receipts";
-import { advanceMatchingReminders } from "@/lib/reminder-advance";
+import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
 import { formDataToObject, serviceSchema } from "@/lib/validators";
 
 /*
@@ -51,6 +57,18 @@ export async function createServiceEntry(
   const result = serviceSchema.safeParse(formDataToObject(formData));
   if (!result.success) return validationFailure(result.error);
   const parsed = result.data;
+
+  // Odometer sanity (before the receipt is written, so a refused save leaves
+  // no orphan file). The form comes back with a "save anyway" checkbox.
+  if (!odometerConfirmed(formData)) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: parsed.odometer,
+      recordedAt: parsed.performedAt,
+      source: "service",
+    });
+    if (suspect) return odometerSuspectFormState(suspect);
+  }
 
   // Receipt upload is optional. If a file came through, write it before
   // the DB row so receiptPath is populated on the row from the start.
@@ -112,16 +130,22 @@ export async function createServiceEntry(
       },
     });
 
-    // Persistently advance any matching active reminder forward. Forward-only;
-    // custom serviceTypes are skipped inside the helper. Runs on the same tx.
-    await advanceMatchingReminders(
+    // Bring matching reminders in step with the history (see
+    // src/lib/reminder-advance.ts; custom serviceTypes are skipped inside
+    // the helper). Same transaction as the entry itself.
+    await syncRemindersWithServiceHistory(
       vehicleId,
-      parsed.serviceType,
-      parsed.odometer,
-      parsed.performedAt,
+      {
+        before: null,
+        after: {
+          serviceType: parsed.serviceType,
+          odometer: parsed.odometer,
+          performedAt: parsed.performedAt,
+        },
+      },
       tx
     );
-  });
+  }, WRITE_TRANSACTION);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);
@@ -152,6 +176,21 @@ export async function updateServiceEntry(
     throw new Error("Service entry not found");
   }
 
+  // Only question the odometer when this edit changes the reading or date.
+  const readingChanged =
+    parsed.odometer !== original.odometer ||
+    parsed.performedAt.getTime() !== original.performedAt.getTime();
+  if (readingChanged && !odometerConfirmed(formData)) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: parsed.odometer,
+      recordedAt: parsed.performedAt,
+      source: "service",
+      ownSourceId: entryId,
+    });
+    if (suspect) return odometerSuspectFormState(suspect);
+  }
+
   // Handle receipt: a new file replaces the old one; "remove" checkbox clears
   // it; otherwise leave the existing receiptPath untouched.
   const newReceipt = extractReceiptFile(formData);
@@ -165,62 +204,78 @@ export async function updateServiceEntry(
     receiptPath = null;
   }
 
-  await prisma.serviceEntry.update({
-    where: { id: entryId },
-    data: {
-      category: parsed.category,
-      serviceType: parsed.serviceType,
-      customLabel:
-        parsed.serviceType === "custom" ? parsed.customLabel ?? null : null,
-      performedAt: parsed.performedAt,
-      odometer: parsed.odometer,
+  // The entry, its odometer reading and the reminder advance are saved in one
+  // transaction (like create): all of it or none of it.
+  await prisma.$transaction(async (tx) => {
+    await tx.serviceEntry.update({
+      where: { id: entryId },
+      data: {
+        category: parsed.category,
+        serviceType: parsed.serviceType,
+        customLabel:
+          parsed.serviceType === "custom" ? parsed.customLabel ?? null : null,
+        performedAt: parsed.performedAt,
+        odometer: parsed.odometer,
 
-      partBrand: parsed.partBrand ?? null,
-      partNumber: parsed.partNumber ?? null,
-      partCondition: parsed.partCondition ?? null,
-      supplier: parsed.supplier ?? null,
+        partBrand: parsed.partBrand ?? null,
+        partNumber: parsed.partNumber ?? null,
+        partCondition: parsed.partCondition ?? null,
+        supplier: parsed.supplier ?? null,
 
-      warrantyMonths: parsed.warrantyMonths ?? null,
-      warrantyMiles: parsed.warrantyMiles ?? null,
+        warrantyMonths: parsed.warrantyMonths ?? null,
+        warrantyMiles: parsed.warrantyMiles ?? null,
 
-      partsCost: parsed.partsCost ?? null,
-      laborCost: parsed.laborCost ?? null,
-      totalCost: parsed.totalCost ?? null,
+        partsCost: parsed.partsCost ?? null,
+        laborCost: parsed.laborCost ?? null,
+        totalCost: parsed.totalCost ?? null,
 
-      diy: parsed.diy,
-      shopName: parsed.shopName ?? null,
+        diy: parsed.diy,
+        shopName: parsed.shopName ?? null,
 
-      symptoms: parsed.symptoms ?? null,
-      diagnosis: parsed.diagnosis ?? null,
+        symptoms: parsed.symptoms ?? null,
+        diagnosis: parsed.diagnosis ?? null,
 
-      oilType: parsed.oilType ?? null,
-      oilViscosity: parsed.oilViscosity ?? null,
-      oilFilterPart: parsed.oilFilterPart ?? null,
+        oilType: parsed.oilType ?? null,
+        oilViscosity: parsed.oilViscosity ?? null,
+        oilFilterPart: parsed.oilFilterPart ?? null,
 
-      resolvedIssueId: parsed.resolvedIssueId ?? null,
-      notes: parsed.notes ?? null,
-      receiptPath,
-    },
-  });
+        resolvedIssueId: parsed.resolvedIssueId ?? null,
+        notes: parsed.notes ?? null,
+        receiptPath,
+      },
+    });
 
-  // Update the linked odometer reading to match the new performedAt/odometer.
-  await prisma.odometerReading.updateMany({
-    where: { sourceId: entryId, source: "service" },
-    data: { miles: parsed.odometer, recordedAt: parsed.performedAt },
-  });
+    // Update the linked odometer reading to match the new performedAt/odometer
+    // (and create it if an older, half-finished save never did).
+    await syncOdometerMirror(tx, {
+      vehicleId,
+      source: "service",
+      sourceId: entryId,
+      miles: parsed.odometer,
+      recordedAt: parsed.performedAt,
+    });
 
-  // Phase 6b: advance matching reminders. Forward-only by design — if the
-  // user lowers mileage or backdates the entry, the reminder stays put.
-  // Known limitation: changing serviceType (or deleting the entry, see
-  // below) does NOT roll back a previously-advanced reminder. Reverting
-  // would require rescanning the full ServiceEntry history. Rare enough
-  // that the user can fix it by editing the reminder by hand.
-  await advanceMatchingReminders(
-    vehicleId,
-    parsed.serviceType,
-    parsed.odometer,
-    parsed.performedAt
-  );
+    // Re-derive matching reminders from the corrected history, in the same
+    // transaction. Passing the entry as it was BEFORE the edit is what lets a
+    // fixed typo (185,540 -> 85,540) or a changed service type pull the
+    // reminder back.
+    await syncRemindersWithServiceHistory(
+      vehicleId,
+      {
+        before: {
+          serviceType: original.serviceType,
+          odometer: original.odometer,
+          performedAt: original.performedAt,
+        },
+        after: {
+          serviceType: parsed.serviceType,
+          odometer: parsed.odometer,
+          performedAt: parsed.performedAt,
+        },
+      },
+      tx
+    );
+  }, WRITE_TRANSACTION);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);
@@ -240,16 +295,31 @@ export async function deleteServiceEntry(vehicleId: string, entryId: string) {
     throw new Error("Service entry not found");
   }
 
-  // Drop the linked odometer reading so we don't leave dangling rows.
-  await prisma.odometerReading.deleteMany({
-    where: { sourceId: entryId, source: "service" },
+  // Drop the linked odometer reading with the entry, in one transaction, so
+  // a failure can't leave a reading that points at nothing.
+  await prisma.$transaction([
+    prisma.odometerReading.deleteMany({
+      where: { sourceId: entryId, source: "service" },
+    }),
+    prisma.serviceEntry.delete({ where: { id: entryId } }),
+  ]);
+
+  // Any reminder that was counting from this entry falls back to the latest
+  // remaining entry of the same type (or to "last done unknown").
+  await syncRemindersWithServiceHistory(vehicleId, {
+    before: {
+      serviceType: entry.serviceType,
+      odometer: entry.odometer,
+      performedAt: entry.performedAt,
+    },
+    after: null,
   });
-  await prisma.serviceEntry.delete({ where: { id: entryId } });
 
   // Best-effort: remove the receipt file from disk.
   await deleteReceiptFile(entry.receiptPath);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);
+  revalidatePath(`/vehicles/${vehicleId}/reminders`);
   redirect(`/vehicles/${vehicleId}/service`);
 }

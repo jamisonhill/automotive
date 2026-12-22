@@ -10,6 +10,7 @@ import {
   type YearTotals,
 } from "@/lib/analytics";
 import { prisma } from "@/lib/db";
+import { fuelSummary, mpgSeries } from "@/lib/fuel-core";
 import { requireUserId } from "@/lib/session";
 
 /*
@@ -53,10 +54,12 @@ export default async function AnalyticsPage({
         select: {
           totalCost: true,
           filledAt: true,
-          tripMpg: true,
-          tripMiles: true,
+          odometer: true,
+          gallons: true,
+          partialFill: true,
+          missedFill: true,
         },
-        orderBy: { filledAt: "asc" },
+        orderBy: [{ filledAt: "asc" }, { createdAt: "asc" }],
       }),
       prisma.serviceEntry.findMany({
         where: { vehicleId: id },
@@ -78,9 +81,13 @@ export default async function AnalyticsPage({
     ]);
   if (!vehicle) notFound();
 
+  // Fuel numbers come from the shared math (src/lib/fuel-core.ts), the same
+  // as the fuel page and the phone's Insights tab.
+  const fuel = fuelSummary(fuelEntries);
+
   const totals = summarizeAnalytics({
     vehicle,
-    fuelEntries,
+    fuel,
     serviceEntries,
     tireSets,
     odometerReadings,
@@ -96,12 +103,9 @@ export default async function AnalyticsPage({
   // MPG sparkline data — only valid full fills contribute (tripMpg null
   // for partials and the first fill ever). Use filledAt epoch as x so
   // the line spaces points by real elapsed time, not entry index.
-  const mpgPoints = fuelEntries
-    .filter(
-      (e): e is typeof e & { tripMpg: number } =>
-        e.tripMpg != null && e.tripMiles != null && e.tripMiles > 0
-    )
-    .map((e) => ({ x: e.filledAt.getTime(), y: e.tripMpg }));
+  const mpgPoints = mpgSeries(fuelEntries, Number.POSITIVE_INFINITY).map(
+    (point) => ({ x: point.at.getTime(), y: point.mpg })
+  );
 
   const noData =
     totals.lifetimeMiles == null && totals.operatingTotal === 0;
@@ -130,13 +134,13 @@ export default async function AnalyticsPage({
           <Card className="p-0 overflow-hidden">
             <div className="grid grid-cols-2 divide-x divide-border-subtle">
               <Stat
-                label="Lifetime miles"
+                label="Miles logged"
                 value={
                   totals.lifetimeMiles != null
                     ? `${fmtNum(totals.lifetimeMiles)}`
                     : "—"
                 }
-                subtitle="driven on this car"
+                subtitle="first to latest reading"
               />
               <Stat
                 label="$ / mile"

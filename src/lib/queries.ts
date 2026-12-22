@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { accessibleVehicleWhere, requireVehicleAccess } from "@/lib/access";
-import { computeReminderStatus } from "@/lib/reminders";
+import { loadVehicleReminderStatus } from "@/lib/reminder-status";
 import { requireUserId } from "@/lib/session";
 import { computeWarrantyStatus } from "@/lib/warranties";
 
@@ -135,39 +135,13 @@ export async function getVehicle(id: string) {
   // because explicit lastDone fields and matching ServiceEntry rows can
   // both shift the bucket. Volume per vehicle is small (≤ 20 even for
   // diligent owners), so the in-memory grouping stays cheap.
-  const reminders = await prisma.reminder.findMany({
-    where: { vehicleId: id, isActive: true },
-  });
-  let activeReminders = 0;
-  let dueSoonReminders = 0;
-  let overdueReminders = 0;
-  if (reminders.length > 0) {
-    const reminderServiceEntries = await prisma.serviceEntry.findMany({
-      where: { vehicleId: id },
-      select: { serviceType: true, performedAt: true, odometer: true },
-    });
-    // Index by serviceType so each reminder pulls its slice in O(1).
-    const byType = new Map<
-      string,
-      { performedAt: Date; odometer: number }[]
-    >();
-    for (const e of reminderServiceEntries) {
-      const list = byType.get(e.serviceType) ?? [];
-      list.push({ performedAt: e.performedAt, odometer: e.odometer });
-      byType.set(e.serviceType, list);
-    }
-    for (const r of reminders) {
-      activeReminders += 1;
-      const c = computeReminderStatus(
-        r,
-        r.serviceType ? (byType.get(r.serviceType) ?? []) : [],
-        currentMiles,
-        now
-      );
-      if (c.status === "overdue") overdueReminders += 1;
-      else if (c.status === "due_soon") dueSoonReminders += 1;
-    }
-  }
+  // Reminder counts for the dashboard tile, from the shared loader (the same
+  // one the reminders page, the phone API and the email sweep use), so the
+  // badge here always agrees with what those show.
+  const { reminders } = await loadVehicleReminderStatus(id, { activeOnly: true, now });
+  const activeReminders = reminders.length;
+  const overdueReminders = reminders.filter((c) => c.status === "overdue").length;
+  const dueSoonReminders = reminders.filter((c) => c.status === "due_soon").length;
 
   return {
     ...vehicle,

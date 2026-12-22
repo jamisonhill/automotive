@@ -34,6 +34,42 @@ export async function verifyUserPassword(
   return bcrypt.compare(password, user.passwordHash);
 }
 
+/**
+ * A real bcrypt hash (cost 12, the same cost signup uses) of a random string
+ * nobody knows. It is NOT anyone's password and matches nothing.
+ *
+ * What it is for: when someone tries to sign in with an email that has no
+ * account, we still run one full bcrypt comparison against this hash so the
+ * request takes as long as it would for a real account. Otherwise the reply
+ * for "no such email" comes back in a few milliseconds and the reply for
+ * "wrong password" in a few hundred, and an attacker can read off which
+ * emails are registered just by timing the login form.
+ *
+ * The old placeholder ("$2a$12$invalidinvalid…") was not a valid hash, so
+ * bcrypt refused it instantly and the timing difference was still there.
+ *
+ * If the signup cost (BCRYPT_COST) is ever raised, regenerate this with the
+ * new cost — `node -e "console.log(require('bcryptjs').hashSync(require('crypto').randomBytes(32).toString('hex'), 12))"` —
+ * or the two paths will take different times again.
+ */
+export const DUMMY_PASSWORD_HASH =
+  "$2b$12$p6TdBMLCr0L4gAOWZJzzd.ElKy/P.Qfb4r7dCi3QMubUWKVrlzfLG";
+
+/**
+ * Check a sign-in password in the same amount of time whether or not the
+ * account exists. Pass the account's hash, or null/undefined when no account
+ * was found; the result is then always false, after a full-cost comparison.
+ */
+export async function checkPasswordInConstantTime(
+  password: string,
+  passwordHash: string | null | undefined,
+): Promise<boolean> {
+  const matches = await bcrypt.compare(password, passwordHash ?? DUMMY_PASSWORD_HASH);
+  // `matches` can only be true for a real hash, but be explicit: with no
+  // account there is nothing to sign in to.
+  return passwordHash ? matches : false;
+}
+
 // -----------------------------------------------------------------------------
 // AI-scan consent
 // -----------------------------------------------------------------------------
@@ -194,7 +230,9 @@ export async function deleteAccount(userId: string): Promise<DeleteAccountResult
     return {
       ok: false,
       code: "owns_shared_household",
-      message: `Transfer or delete "${ownedWithMembers.name}" before deleting your account — others share it.`,
+      // Worded around what both the website and the iPhone app can do: the
+      // owner removes the other people (Household screen), then deletes.
+      message: `Other people share "${ownedWithMembers.name}". Remove them from the household before deleting your account.`,
     };
   }
 

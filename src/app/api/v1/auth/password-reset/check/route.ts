@@ -11,14 +11,14 @@ import { getRequestContext } from "@/lib/request-context";
  */
 export async function GET(req: Request): Promise<Response> {
   const ctx = getRequestContext(req);
-  if (ctx.ip) {
-    const limit = rateLimit(`pwreset:check:ip:${ctx.ip}`, 30, 60 * 60 * 1000);
-    if (!limit.ok) {
-      return Response.json(
-        { valid: false },
-        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
-      );
-    }
+  // Always applied: a request with no known address shares the "unknown"
+  // bucket rather than skipping the limit (see ipRateLimitKey).
+  const limit = rateLimit(`pwreset:check:ip:${ctx.ipKey}`, 30, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return Response.json(
+      { valid: false },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
+    );
   }
 
   const token = new URL(req.url).searchParams.get("token");

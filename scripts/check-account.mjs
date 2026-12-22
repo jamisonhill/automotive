@@ -104,6 +104,16 @@ function skip(name, reason) {
 // ---------------------------------------------------------------------------
 
 /**
+ * This script's fixtures aren't in mileage order (it tests accounts, not
+ * odometers), and the server now questions out-of-order readings unless the
+ * request confirms them. So every fuel, service and odometer write says so.
+ */
+function withOdometerConfirmed(urlPath, body) {
+  const carriesReading = /\/(fuel|service|odometer)(\/[^/]+)?$/.test(urlPath);
+  return carriesReading && body && typeof body === "object" ? { confirmOdometer: true, ...body } : body;
+}
+
+/**
  * One JSON API call. Returns { status, body, headers } where body is parsed
  * JSON when the response is JSON, else the raw text.
  */
@@ -116,7 +126,7 @@ async function call(method, urlPath, { token, body, rawBody, cookie } = {}) {
     method,
     headers,
     redirect: "manual",
-    body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
+    body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(withOdometerConfirmed(urlPath, body)) : undefined,
   });
   const text = await response.text();
   let parsed = text;
@@ -153,6 +163,16 @@ async function signUp(label) {
     throw new Error(`Signup failed for ${email}: ${show(result)}`);
   }
   return { email, token: result.body.accessToken, userId: result.body.user.id };
+}
+
+/** Like signUp, but also keeps the refresh token (the phone's long-lived credential). */
+async function signUpWithTokens(label) {
+  const email = `acct-${label}-${RUN}@example.com`;
+  const result = await call("POST", "/api/v1/auth/signup", { body: { email, password: PASSWORD } });
+  if (result.status !== 200 && result.status !== 201) {
+    throw new Error(`Signup failed for ${email}: ${show(result)}`);
+  }
+  return { email, token: result.body.accessToken, refreshToken: result.body.refreshToken, userId: result.body.user.id };
 }
 
 /** Create something through the API and return the response body, or throw. */
@@ -430,7 +450,7 @@ function hiddenInputsOfForm(html, marker) {
  * Returns the fetch Response (redirects are NOT followed), or null when the
  * form could not be found in the page.
  */
-async function postPageForm(pagePath, cookie, marker, fields) {
+async function postPageForm(pagePath, cookie, marker, fields, ip = RUN_IP) {
   const page = await fetch(`${API}${pagePath}`, { headers: cookie ? { Cookie: cookie } : {}, redirect: "manual" });
   const html = await page.text();
   const hidden = hiddenInputsOfForm(html, marker);
@@ -440,7 +460,7 @@ async function postPageForm(pagePath, cookie, marker, fields) {
   for (const [name, value] of Object.entries(fields)) form.append(name, value);
   return fetch(`${API}${pagePath}`, {
     method: "POST",
-    headers: { ...(cookie ? { Cookie: cookie } : {}), "cf-connecting-ip": RUN_IP },
+    headers: { ...(cookie ? { Cookie: cookie } : {}), "cf-connecting-ip": ip },
     body: form,
     redirect: "manual",
   });
@@ -993,6 +1013,41 @@ async function runChecks() {
       const allowedKeys = ["from", "to", "subject", "text", "html", "reply_to"];
       const unknownKeys = Object.keys(json ?? {}).filter((key) => !allowedKeys.includes(key));
       check("resend request: only documented fields are sent", unknownKeys.length === 0, unknownKeys.join(", "));
+
+      // A password reset must sign out phones too. A phone keeps a long-lived
+      // refresh token; if the reset left it usable, whoever holds that phone
+      // (or stole the token) could keep the account after the owner reset the
+      // password. Uses a brand-new account so nobody else's tokens are touched.
+      const resetUser = await signUpWithTokens("reset");
+      const mailBefore = resendRequests.length;
+      await call("POST", "/api/v1/auth/password-reset/request", { body: { email: resetUser.email } });
+      const resetMail = resendRequests.slice(mailBefore).find((r) => r.json?.to?.includes?.(resetUser.email));
+      const resetToken = /\/reset\?token=([^\s&]+)/.exec(resetMail?.json?.text ?? "")?.[1];
+      if (!resetToken) {
+        check("password reset: the reset email carried a token", false, resetMail?.raw?.slice(0, 200) ?? "no email");
+      } else {
+        const NEW_PASSWORD = "Check-account-reset-7kP!";
+        expect("before the reset, the access token works", await call("GET", "/api/v1/me", { token: resetUser.token }), 200);
+        expect(
+          "POST /auth/password-reset/confirm with the emailed token succeeds",
+          await call("POST", "/api/v1/auth/password-reset/confirm", { body: { token: decodeURIComponent(resetToken), password: NEW_PASSWORD } }),
+          200,
+          (b) => b.ok === true,
+        );
+        expect401("after the reset, the old access token is refused", await call("GET", "/api/v1/me", { token: resetUser.token }));
+        expect401(
+          "after the reset, the old refresh token is refused (the phone is signed out)",
+          await call("POST", "/api/v1/auth/refresh", { body: { refreshToken: resetUser.refreshToken } }),
+        );
+        expect401("after the reset, the old password no longer signs in", await call("POST", "/api/v1/auth/login", { body: { email: resetUser.email, password: PASSWORD } }));
+        const freshLogin = expect("after the reset, the new password signs in", await call("POST", "/api/v1/auth/login", { body: { email: resetUser.email, password: NEW_PASSWORD } }), 200, (b) => b.ok === true && b.refreshToken);
+        expect(
+          "a refresh token issued AFTER the reset works normally",
+          await call("POST", "/api/v1/auth/refresh", { body: { refreshToken: freshLogin.body.refreshToken } }),
+          200,
+          (b) => b.ok === true && b.accessToken,
+        );
+      }
     }
   }
 
@@ -1059,6 +1114,68 @@ async function runChecks() {
   check("GET /me reflects consent on", (await meConsent(carol)) === true);
   expect("POST /consent/ai { granted: false }", await call("POST", "/api/v1/consent/ai", { token: carol.token, body: { granted: false } }), 200, (b) => b.ok === true && b.aiConsent === false);
   check("GET /me reflects consent off", (await meConsent(carol)) === false);
+
+  // -------------------------------------------------------------------------
+  // Web sign-in / sign-up rate limits (the forms had none)
+  // -------------------------------------------------------------------------
+  console.log("\n# web: sign-in and sign-up rate limits (form posts — no browser)");
+  {
+    // Where a form post sent us, decoded: "/login?error=Invalid email or password".
+    const landing = (response) => decodeURIComponent(new URL(response?.headers.get("location") ?? "/", API).search);
+    // A different pretend address for every attempt, so only the PER-EMAIL
+    // limit can be what stops us (and this run's own IP budget is untouched).
+    let hop = 0;
+    const freshIp = () => `10.99.${randomBytes(1)[0]}.${(hop += 1)}`;
+
+    // Sign-in: 10 guesses per 15 minutes for one email, then "Too many attempts".
+    const victim = `acct-ratelimit-${RUN}@example.com`; // no such account — the limit must not care
+    const signInResults = [];
+    for (let attempt = 1; attempt <= 11; attempt += 1) {
+      const response = await postPageForm("/login", null, 'name="password"', { email: victim, password: `wrong-${attempt}` }, freshIp());
+      signInResults.push(landing(response));
+    }
+    check(
+      "web sign-in: the first 10 wrong guesses for one email get the generic error",
+      signInResults.slice(0, 10).every((where) => where.includes("Invalid email or password")),
+      JSON.stringify(signInResults.slice(0, 10)),
+    );
+    check("web sign-in: the 11th guess for that email is rate-limited, even from a new IP", signInResults[10].includes("Too many attempts"), signInResults[10]);
+    expect(
+      "the web and mobile sign-ins share the per-email budget: the API now answers 429 for that email",
+      await call("POST", "/api/v1/auth/login", { body: { email: victim, password: "wrong-again" } }),
+      429,
+      (b) => b.ok === false,
+    );
+
+    // Sign-up: 5 attempts an hour for one email. The first creates the account,
+    // the next four say "already exists", the sixth is limited.
+    const newcomer = `acct-signuplimit-${RUN}@example.com`;
+    const signUpResults = [];
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      const response = await postPageForm("/signup", null, 'name="confirmPassword"', { email: newcomer, password: PASSWORD, confirmPassword: PASSWORD }, freshIp());
+      signUpResults.push(response ? `${response.headers.get("location")}` : "form not found");
+    }
+    check(
+      "web sign-up: attempts 2-5 for one email reach the action (\"already exists\")",
+      signUpResults.slice(1, 5).every((where) => decodeURIComponent(where).includes("already exists")),
+      JSON.stringify(signUpResults),
+    );
+    check("web sign-up: the 6th attempt for that email is rate-limited", decodeURIComponent(signUpResults[5]).includes("Too many attempts"), signUpResults[5]);
+
+    // Sign-up per IP: shares the mobile route's 10-an-hour budget. Use it up
+    // through the API from one address, then the web form from that address
+    // is refused before it creates anything.
+    const crowdedIp = `10.98.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      // Invalid bodies: the per-IP limit is counted before the body is read.
+      await fetch(`${API}/api/v1/auth/signup`, { method: "POST", headers: { "cf-connecting-ip": crowdedIp, "Content-Type": "application/json" }, body: "{" });
+    }
+    const blocked = await postPageForm("/signup", null, 'name="confirmPassword"', { email: `acct-ipblocked-${RUN}@example.com`, password: PASSWORD, confirmPassword: PASSWORD }, crowdedIp);
+    check("web sign-up: refused once that IP has used its 10 sign-ups for the hour", decodeURIComponent(blocked?.headers.get("location") ?? "").includes("Too many attempts"), `${blocked?.headers.get("location")}`);
+    if (hasDatabase) {
+      check("side effect: the IP-limited sign-up created no account", count("User", `email = ${literal(`acct-ipblocked-${RUN}@example.com`)}`) === 0);
+    }
+  }
 
   // -------------------------------------------------------------------------
   // Web flows, driven without a browser
@@ -1170,12 +1287,12 @@ async function runChecks() {
       attempt = await submitDelete(erinCookie, PASSWORD);
       check(
         "web delete by a shared-household owner shows the readable refusal",
-        attempt.text.includes('Transfer or delete \\"Erin House\\" before deleting your account') && userExists(erin),
+        attempt.text.includes('Other people share \\"Erin House\\". Remove them from the household before deleting your account') && userExists(erin),
         attempt.text.slice(-250),
       );
       expect(
         "DELETE /api/v1/account still refuses a shared-household owner with 409 owns_shared_household",
-        await call("DELETE", "/api/v1/account", { token: erin.token }),
+        await call("DELETE", "/api/v1/account", { token: erin.token, body: { password: PASSWORD } }),
         409,
         (b) => b.ok === false && b.code === "owns_shared_household" && typeof b.message === "string" && exactKeys(b, ["ok", "code", "message"]),
       );
@@ -1215,6 +1332,34 @@ async function runChecks() {
   // -------------------------------------------------------------------------
   console.log("\n# account deletion (DELETE /api/v1/account)");
   expect401("DELETE /account without auth is 401", await call("DELETE", "/api/v1/account"));
+  expect401("DELETE /account without auth is 401 even with a password in the body", await call("DELETE", "/api/v1/account", { body: { password: PASSWORD } }));
+  // The password is required: a token alone must not be enough to wipe an account.
+  expect(
+    "DELETE /account with a token but no body is 400 password_required",
+    await call("DELETE", "/api/v1/account", { token: alice.token }),
+    400,
+    (b) => b.ok === false && b.code === "password_required" && typeof b.message === "string",
+  );
+  expect(
+    "DELETE /account with an empty password is 400 password_required",
+    await call("DELETE", "/api/v1/account", { token: alice.token, body: { password: "" } }),
+    400,
+    (b) => b.code === "password_required",
+  );
+  expect(
+    "DELETE /account with a body that is not JSON is 400 password_required",
+    await call("DELETE", "/api/v1/account", { token: alice.token, rawBody: "password=nope" }),
+    400,
+    (b) => b.code === "password_required",
+  );
+  expect(
+    "DELETE /account with the wrong password is 403 wrong_password",
+    await call("DELETE", "/api/v1/account", { token: alice.token, body: { password: "not-the-password" } }),
+    403,
+    (b) => b.ok === false && b.code === "wrong_password" && typeof b.message === "string",
+  );
+  expect("after those refusals the account still exists and the token still works", await call("GET", "/api/v1/me", { token: alice.token }), 200);
+  if (hasDatabase) check("side effect: the user row is still there", count("User", `id = ${literal(alice.userId)}`) === 1);
   if (!hasDatabase || !SCRATCH_DATA_DIR) {
     skip("account deletion removes rows and files", "set SCRATCH_DB and SCRATCH_DATA_DIR");
   } else {
@@ -1234,7 +1379,7 @@ async function runChecks() {
 
     expect(
       "DELETE /account returns exactly { ok: true }",
-      await call("DELETE", "/api/v1/account", { token: alice.token }),
+      await call("DELETE", "/api/v1/account", { token: alice.token, body: { password: PASSWORD } }),
       200,
       (b) => JSON.stringify(b) === '{"ok":true}',
     );
@@ -1258,6 +1403,16 @@ async function runChecks() {
     );
     check("the other user's photo file is intact (same bytes)", existsSync(bobFile) && readFileSync(bobFile).equals(bobPhotoBytes));
     expect401("the deleted user's token no longer works", await call("GET", "/api/v1/me", { token: alice.token }));
+
+    // Wrong passwords are limited per account (10 per 15 minutes), so a
+    // stolen token can't be used to guess the password here.
+    const guesser = await signUpWithTokens("guesser");
+    const guesses = [];
+    for (let attempt = 1; attempt <= 11; attempt += 1) {
+      guesses.push((await call("DELETE", "/api/v1/account", { token: guesser.token, body: { password: `guess-${attempt}` } })).status);
+    }
+    check("10 wrong passwords are each 403, the 11th is 429", guesses.slice(0, 10).every((status) => status === 403) && guesses[10] === 429, guesses.join(","));
+    check("side effect: the guessed-at account still exists", count("User", `id = ${literal(guesser.userId)}`) === 1);
   }
 
   // -------------------------------------------------------------------------

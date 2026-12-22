@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
+import { initialLastDone } from "@/lib/reminder-advance";
 import { formDataToObject, reminderSchema } from "@/lib/validators";
 
 /*
@@ -17,9 +18,10 @@ import { formDataToObject, reminderSchema } from "@/lib/validators";
  *     vehicle before edit/delete.
  *   - Reminders do NOT mirror to OdometerReading — they're not
  *     mileage events; they're a forward-looking schedule.
- *   - The "auto-advance from ServiceEntry" link is wired in Phase 6b
- *     by hooking into src/app/actions/service.ts; this file stays
- *     focused on direct CRUD.
+ *   - Service entries keep reminders in step: see
+ *     src/lib/reminder-advance.ts (called from the service actions). The
+ *     one thing this file does for that link is seed a NEW reminder's
+ *     last-done from the service history that already exists.
  */
 
 // -----------------------------------------------------------------------------
@@ -37,6 +39,14 @@ export async function createReminder(
   if (!result.success) return validationFailure(result.error);
   const parsed = result.data;
 
+  // Start counting from the latest matching service entry already on file,
+  // unless the user typed something more recent. Without this, a reminder
+  // added after the work was logged would start as "last done unknown".
+  const lastDone = await initialLastDone(vehicleId, parsed.serviceType, {
+    miles: parsed.lastDoneMiles ?? null,
+    at: parsed.lastDoneAt ?? null,
+  });
+
   await prisma.reminder.create({
     data: {
       vehicleId,
@@ -44,8 +54,8 @@ export async function createReminder(
       serviceType: parsed.serviceType ?? null,
       intervalMiles: parsed.intervalMiles ?? null,
       intervalMonths: parsed.intervalMonths ?? null,
-      lastDoneMiles: parsed.lastDoneMiles ?? null,
-      lastDoneAt: parsed.lastDoneAt ?? null,
+      lastDoneMiles: lastDone.miles,
+      lastDoneAt: lastDone.at,
       isActive: parsed.isActive,
       notes: parsed.notes ?? null,
     },
@@ -180,15 +190,26 @@ export async function seedCommonReminders(vehicleId: string) {
   );
 
   if (toCreate.length > 0) {
-    await prisma.reminder.createMany({
-      data: toCreate.map((d) => ({
+    // Seed each starter reminder from the service history already on file
+    // (e.g. the oil change logged last month), so it starts with a real due
+    // point instead of "last done unknown". No history -> both stay null.
+    const rows = [];
+    for (const d of toCreate) {
+      const lastDone = await initialLastDone(vehicleId, d.serviceType, {
+        miles: null,
+        at: null,
+      });
+      rows.push({
         vehicleId,
         label: d.label,
         serviceType: d.serviceType,
         intervalMiles: d.intervalMiles,
         intervalMonths: d.intervalMonths,
-      })),
-    });
+        lastDoneMiles: lastDone.miles,
+        lastDoneAt: lastDone.at,
+      });
+    }
+    await prisma.reminder.createMany({ data: rows });
   }
 
   revalidatePath(`/vehicles/${vehicleId}`);

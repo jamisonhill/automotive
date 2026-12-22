@@ -35,6 +35,8 @@ const PUBLIC_PATHS = new Set([
   // the login footer link straight to them).
   "/terms",
   "/privacy",
+  // Help page — the App Store listing's Support URL; must open without an account.
+  "/support",
   // Unauthenticated auth API (mobile + web). Listed individually on purpose:
   // NOT a blanket /api/v1/auth/* allowlist, because verify-email/resend needs
   // a valid session and must stay gated so the proxy sets a trusted x-user-id.
@@ -45,8 +47,6 @@ const PUBLIC_PATHS = new Set([
   // Cron-triggered sweep — authenticated by a shared secret in the handler,
   // not a session, so it must bypass the session gate here.
   "/api/internal/notifications/sweep",
-  // RevenueCat webhook — server-to-server, shared-secret auth in the handler.
-  "/api/webhooks/revenuecat",
   // Render health check — public, no session, must never 307.
   "/api/health",
 ]);
@@ -124,10 +124,23 @@ function redirectToLogin(req: NextRequest): NextResponse {
 // `assetlinks.json` on Android) falls through to redirectToLogin() and returns
 // a 307. Apple's and Google's crawlers do NOT follow that redirect, so mobile
 // universal links / app links would silently never verify. Excluding the path
-// lets Next serve the static association files directly. Same reasoning will
-// apply to future health-check and webhook routes — add them here when built.
+// lets Next serve the static association files directly.
+//
+// The list is deliberately SPECIFIC. It used to end with "any path that ends
+// in .png/.jpg/.jpeg/.svg/.webp/.ico", which skipped the proxy for app routes
+// too: /api/photos/<name>.jpg (a person's photo) and even /vehicles/x.png
+// never met the session gate here and relied entirely on each route checking
+// for itself. A file extension says nothing about whether a URL is public.
+// The only real static files are the ones in public/, and everything there
+// lives under /icons/ — so that folder is named instead. If a new folder is
+// added to public/, add it here too (otherwise its files will redirect to
+// /login for signed-out visitors).
+//
+// How to read the pattern: "match every path EXCEPT one that starts with any
+// of these". `$` after favicon.ico and manifest.webmanifest means "exactly
+// that path", not "anything beginning with it".
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|icons/.*|\\.well-known/.*|.*\\.(?:png|jpg|jpeg|svg|webp|ico)$).*)",
+    "/((?!_next/static/|_next/image|favicon\\.ico$|manifest\\.webmanifest$|icons/|\\.well-known/).*)",
   ],
 };

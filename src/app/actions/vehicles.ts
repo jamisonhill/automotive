@@ -15,6 +15,7 @@ import {
   formDataToObject,
   vehicleSchema,
 } from "@/lib/validators";
+import { householdIdForNewVehicle } from "@/lib/households";
 
 /*
  * Server actions for vehicle CRUD + baseline.
@@ -69,6 +70,8 @@ export async function createVehicle(
     data: {
       ...parsed,
       userId,
+      // If the creator is in a household, the new vehicle is shared with it.
+      householdId: await householdIdForNewVehicle(userId),
       photoPath,
       odometerReadings:
         parsed.purchaseMileage != null

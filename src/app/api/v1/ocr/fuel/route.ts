@@ -2,7 +2,8 @@ import { deriveFuelAmounts } from "@/lib/fuel-math";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { pumpOcr } from "@/lib/ocr";
-import { isPlausibleFillup, ocrUsage, recordOcrScan } from "@/lib/ocr-quota";
+import { checkImageUpload, readUploadForm, UploadError, uploadErrorResponse } from "@/lib/photos";
+import { isPlausibleFillup, ocrUsage, releaseOcrScan, reserveOcrScan } from "@/lib/ocr-quota";
 import { rateLimit } from "@/lib/rate-limit";
 import { getRequestContext } from "@/lib/request-context";
 
@@ -15,7 +16,17 @@ import { getRequestContext } from "@/lib/request-context";
  * ways: session auth, a monthly per-user quota (free 3 / Pro 200), and an IP
  * rate limit. The arithmetic plausibility check flags fields for the user to
  * confirm when total ≠ gallons × price.
+ *
+ * Upload errors (JSON, { ok: false, code, message }):
+ *   400 invalid_upload    not multipart/form-data, unreadable, or no file
+ *   400 unsupported_type  not JPEG / PNG / WebP (the types the model reads)
+ *   413 file_too_large    over 10 MB
  */
+
+// The image types the vision model accepts. (HEIC is fine for stored photos
+// but the model can't read it; the iPhone app converts to JPEG before sending.)
+const SCAN_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp"]);
+
 export async function POST(req: Request): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
@@ -37,14 +48,14 @@ export async function POST(req: Request): Promise<Response> {
 
   // IP burst limit on top of the per-user monthly quota.
   const ctx = getRequestContext(req);
-  if (ctx.ip) {
-    const limit = rateLimit(`ocr:ip:${ctx.ip}`, 30, 60 * 60 * 1000);
-    if (!limit.ok) {
-      return Response.json(
-        { ok: false, message: "Too many scans. Try again shortly." },
-        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
-      );
-    }
+  // Always applied: a request with no known address shares the "unknown"
+  // bucket rather than skipping the limit (see ipRateLimitKey).
+  const limit = rateLimit(`ocr:ip:${ctx.ipKey}`, 30, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return Response.json(
+      { ok: false, message: "Too many scans. Try again shortly." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
+    );
   }
 
   // Monthly quota — the paywall trigger. Return the numbers so the client can
@@ -58,34 +69,57 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const form = await req.formData();
-  const file = form.get("file");
-  if (!(file instanceof File) || file.size === 0) {
-    return Response.json({ ok: false, message: "A photo is required." }, { status: 400 });
+  // Read the form with a size cap, then check the file's type and size —
+  // all BEFORE the photo is copied into memory as base64 below. A bad upload
+  // is the client's mistake and gets a clear 400/413, not a 500.
+  let file: File;
+  try {
+    const form = await readUploadForm(req);
+    const entry = form.get("file");
+    if (!(entry instanceof File) || entry.size === 0) {
+      return Response.json({ ok: false, code: "invalid_upload", message: "A photo is required." }, { status: 400 });
+    }
+    checkImageUpload(entry, SCAN_TYPES);
+    file = entry;
+  } catch (err) {
+    if (err instanceof UploadError) return uploadErrorResponse(err);
+    throw err;
   }
 
-  // Only the media types the vision model accepts.
+  // checkImageUpload has already limited this to the three types below.
   const mediaType =
     file.type === "image/png" ? "image/png"
     : file.type === "image/webp" ? "image/webp"
     : "image/jpeg";
 
-  const base64 = Buffer.from(await file.arrayBuffer()).toString("base64");
+  // RESERVE one scan now, before the slow (and paid) model call. The check at
+  // the top of this handler is only a cheap early exit; THIS is the one that
+  // counts, because it counts and records in a single transaction. Without
+  // it, several requests sent at the same moment all saw "quota not used up"
+  // and were all scanned (see reserveOcrScan).
+  const reservation = await reserveOcrScan(auth.userId);
+  if (!reservation.ok) {
+    return Response.json(
+      { ok: false, code: "quota_exceeded", used: reservation.used, limit: reservation.limit,
+        message: "You've used all your scans for this month." },
+      { status: 402 },
+    );
+  }
 
   let ocr;
   try {
+    const base64 = Buffer.from(await file.arrayBuffer()).toString("base64");
     ocr = await pumpOcr(base64, mediaType);
   } catch (err) {
     console.error("[ocr/fuel] extraction failed:", err);
-    // A model/API failure must NOT consume the user's quota.
+    // A model/API failure must NOT consume the user's quota: give the
+    // reservation back.
+    await releaseOcrScan(reservation.reservationId);
     return Response.json(
       { ok: false, message: "Couldn't read that photo. Enter the fill-up manually." },
       { status: 502 },
     );
   }
-
-  // Successful call → consume one scan.
-  await recordOcrScan(auth.userId);
 
   // Derive the missing money field the same way the client and the fuel-create
   // endpoint do, then check internal consistency.

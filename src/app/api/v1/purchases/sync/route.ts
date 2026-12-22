@@ -2,7 +2,12 @@ import { z } from "zod";
 
 import { apiAuth } from "@/lib/api-auth";
 import { APPLE_ROOT_CA_G3_PEM } from "@/lib/app-store/apple-root";
-import { StoreVerificationError, verifySignedTransaction, type StoreTransaction } from "@/lib/app-store/jws";
+import {
+  environmentMayGrantPro,
+  StoreVerificationError,
+  verifySignedTransaction,
+  type StoreTransaction,
+} from "@/lib/app-store/jws";
 import { APP_BUNDLE_ID } from "@/lib/app-store/products";
 import { recordTransactions } from "@/lib/app-store/purchases";
 import { prisma } from "@/lib/db";
@@ -20,6 +25,12 @@ import { rateLimit } from "@/lib/rate-limit";
  * this phone" isn't proof there are none (they may have bought on another
  * device), so a plan only ends when its paid period runs out or Apple says it
  * was refunded.
+ *
+ * On the production server, receipts from Apple's Sandbox (TestFlight, App
+ * Review, sandbox Apple IDs — purchases that cost nothing) are refused unless
+ * the account is flagged isReviewAccount. They count in `rejected`, and if
+ * nothing else in the request was usable the answer is the same 400
+ * `verification_failed` as for a receipt Apple didn't sign.
  */
 const schema = z.object({
   // A person has a handful of these at most; the cap just bounds the work.
@@ -56,17 +67,40 @@ export async function POST(req: Request): Promise<Response> {
   const allowXcodeEnvironment =
     process.env.NODE_ENV !== "production" && process.env.APP_STORE_ALLOW_XCODE === "1";
 
+  // Which App Store environments may give THIS account Pro on THIS server.
+  // See environmentMayGrantPro for the rule and the reasons.
+  const isProductionServer = process.env.NODE_ENV === "production";
+  const account = await prisma.user.findUnique({
+    where: { id: auth.userId },
+    select: { isReviewAccount: true },
+  });
+  const isReviewAccount = account?.isReviewAccount ?? false;
+
   const verified: StoreTransaction[] = [];
   let rejected = 0;
   for (const jws of parsed.data.transactions) {
     try {
-      verified.push(
-        await verifySignedTransaction(jws, {
-          trustedRootPem: APPLE_ROOT_CA_G3_PEM,
-          bundleId: APP_BUNDLE_ID,
-          allowXcodeEnvironment,
-        }),
-      );
+      const transaction = await verifySignedTransaction(jws, {
+        trustedRootPem: APPLE_ROOT_CA_G3_PEM,
+        bundleId: APP_BUNDLE_ID,
+        allowXcodeEnvironment,
+      });
+      // Genuinely signed by Apple, but from an environment where purchases
+      // are free (Sandbox). In production that must not unlock Pro.
+      if (
+        !environmentMayGrantPro({
+          environment: transaction.environment,
+          isProductionServer,
+          isReviewAccount,
+        })
+      ) {
+        rejected += 1;
+        console.warn(
+          `[purchases/sync] refused a ${transaction.environment} receipt for user ${auth.userId}: not allowed on this server for this account`,
+        );
+        continue;
+      }
+      verified.push(transaction);
     } catch (err) {
       if (!(err instanceof StoreVerificationError)) throw err;
       rejected += 1;

@@ -23,13 +23,20 @@
  * Prints PASS / FAIL per check and exits non-zero if anything failed.
  * No dependencies: Node's built-in fetch (and node:sqlite for SCRATCH_DB).
  *
- * What could go wrong running it: the signup route is rate-limited per IP
- * (10/hour, in memory), so after about five runs against one server process
- * signups start returning 429 — restart the dev server to reset.
+ * What could go wrong running it: the signup and login routes are rate-limited
+ * per client IP (in memory). The script sends a random private address in the
+ * cf-connecting-ip header on each run so repeated local runs do not trip those
+ * limits. (Only a server that is NOT behind Cloudflare trusts that header from
+ * a client — i.e. local dev.) If you still see 429s, restart the dev server.
  */
+
+import { createHash, randomBytes } from "node:crypto";
 
 const API = (process.env.API ?? "http://localhost:3997").replace(/\/$/, "");
 const SCRATCH_DB = process.env.SCRATCH_DB ?? null;
+const PASSWORD = "Check-mobile-api-9xQ!";
+// One pretend client address per run — see the header comment on rate limits.
+const RUN_IP = `10.${randomBytes(1)[0]}.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
 
 let passed = 0;
 let failed = 0;
@@ -55,8 +62,9 @@ function skip(name, reason) {
  * One HTTP call. Returns { status, body } where body is parsed JSON when the
  * response is JSON, else the raw text (the "no access" 404 is plain text).
  */
-async function call(method, path, { token, body, rawBody } = {}) {
-  const headers = {};
+async function call(method, path, { token, body, rawBody, ip = RUN_IP } = {}) {
+  // `ip: null` sends no address header at all (to test that case).
+  const headers = ip ? { "cf-connecting-ip": ip } : {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined || rawBody !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API}${path}`, {
@@ -113,13 +121,18 @@ const expect401 = (name, result) => expect(name, result, 401, (b) => b.ok === fa
 async function signUp(label) {
   const email = `check-${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
   const result = await call("POST", "/api/v1/auth/signup", {
-    body: { email, password: "Check-mobile-api-9xQ!" },
+    body: { email, password: PASSWORD },
   });
   if (result.status !== 200 && result.status !== 201) {
     throw new Error(`Signup failed for ${email}: ${show(result)}`);
   }
   if (!result.body.accessToken) throw new Error(`Signup returned no accessToken: ${show(result)}`);
-  return { email, token: result.body.accessToken, userId: result.body.user?.id ?? null };
+  return {
+    email,
+    token: result.body.accessToken,
+    refreshToken: result.body.refreshToken,
+    userId: result.body.user?.id ?? null,
+  };
 }
 
 /** Open the scratch SQLite file, or null when SCRATCH_DB isn't set/usable. */
@@ -134,6 +147,31 @@ async function openDatabase() {
   }
 }
 
+/**
+ * Upload a file as multipart/form-data, the way the iPhone app does.
+ * `fields` are the extra form fields (kind, serviceEntryId, …). Returns
+ * { status, body } like call().
+ */
+async function upload(path, { token, bytes, type = "image/jpeg", filename = "photo.jpg", fields = {}, fieldName = "file", ip = RUN_IP }) {
+  const form = new FormData();
+  if (bytes) form.append(fieldName, new Blob([bytes], { type }), filename);
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
+  const headers = { "cf-connecting-ip": ip };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`${API}${path}`, { method: "POST", headers, body: form });
+  const text = await response.text();
+  let parsed = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Not JSON — keep the text.
+  }
+  return { status: response.status, body: parsed };
+}
+
+/** A few bytes that pass for a JPEG (the server checks the declared type, not the pixels). */
+const fakeJpeg = (label) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`check-mobile-api ${label} ${Math.random()}`)]);
+
 const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
 const MISSING = "does-not-exist";
 
@@ -147,10 +185,11 @@ async function main() {
 
   // ---------------------------------------------------------------------
   // Identity never comes from a request header.
-  // The proxy that strips a client-sent `x-user-id` does not run on paths that
-  // look like static files (anything ending .png, .jpg, …), so these requests
-  // reach the app with the header intact. With no cookie or token they must be
-  // treated as signed out, not as the user named in the header.
+  // A request that names a user in an `x-user-id` header, with no cookie or
+  // token, must be treated as signed out, not as that user. (These paths end
+  // in .png because the proxy used to skip anything that looked like a static
+  // file, so the header reached the app untouched; the app must not trust it
+  // either way.)
   // ---------------------------------------------------------------------
   if (owner.userId) {
     const spoofed = { "x-user-id": owner.userId };
@@ -164,6 +203,196 @@ async function main() {
     );
   } else {
     skip("spoofed x-user-id checks", "signup did not return a user id");
+  }
+
+  // ---------------------------------------------------------------------
+  // The proxy's session gate runs on app routes even when the URL ends like
+  // an image; only the real static files (public/icons, the manifest) skip it.
+  // ---------------------------------------------------------------------
+  console.log("\n# proxy: which paths skip the session gate");
+  {
+    const get = (path, headers = {}) => fetch(`${API}${path}`, { headers, redirect: "manual" });
+    const toLogin = (reply) => reply.status === 307 && new URL(reply.headers.get("location") ?? "", API).pathname === "/login";
+    for (const path of ["/vehicles/x.png", "/api/photos/0123456789abcdef-01234567.jpg", "/vehicles/icon.svg", "/account/x.ico"]) {
+      const reply = await get(path);
+      check(`signed out: GET ${path} redirects to /login`, toLogin(reply), `status ${reply.status} location ${reply.headers.get("location")}`);
+    }
+    // Proof that it is the PROXY answering (not just the page protecting
+    // itself): only the proxy clears a bad session cookie as it redirects.
+    for (const path of ["/vehicles/x.png", "/api/photos/0123456789abcdef-01234567.jpg"]) {
+      const reply = await get(path, { Cookie: "auto_session=not-a-real-session" });
+      check(
+        `bad session cookie on ${path}: the proxy redirects and clears the cookie`,
+        toLogin(reply) && /auto_session=;/.test(reply.headers.get("set-cookie") ?? ""),
+        `status ${reply.status} set-cookie ${reply.headers.get("set-cookie")}`,
+      );
+    }
+    const iconPng = await get("/icons/icon-192.png");
+    check("signed out: /icons/icon-192.png still loads (200 image/png)", iconPng.status === 200 && (iconPng.headers.get("content-type") ?? "").startsWith("image/png"), `status ${iconPng.status}`);
+    const iconSvg = await get("/icons/icon.svg");
+    check("signed out: /icons/icon.svg still loads (200 image/svg+xml)", iconSvg.status === 200 && (iconSvg.headers.get("content-type") ?? "").startsWith("image/svg"), `status ${iconSvg.status}`);
+    const touchIcon = await get("/icons/apple-touch-icon.png");
+    check("signed out: /icons/apple-touch-icon.png still loads", touchIcon.status === 200, `status ${touchIcon.status}`);
+    const manifest = await get("/manifest.webmanifest");
+    check("signed out: /manifest.webmanifest still loads (200)", manifest.status === 200 && (manifest.headers.get("content-type") ?? "").includes("manifest"), `status ${manifest.status}`);
+    for (const path of ["/favicon.ico", "/.well-known/apple-app-site-association"]) {
+      const reply = await get(path);
+      check(`signed out: ${path} is not redirected to /login`, reply.status !== 307 && reply.status !== 302, `status ${reply.status}`);
+    }
+    const loginPage = await get("/login");
+    check("signed out: /login still renders", loginPage.status === 200);
+
+    // Security headers (next.config.ts) on a page, an API reply and a static file.
+    console.log("\n# security headers");
+    const wanted = {
+      "x-content-type-options": (v) => v === "nosniff",
+      "x-frame-options": (v) => v === "DENY",
+      "referrer-policy": (v) => v === "strict-origin-when-cross-origin",
+      "strict-transport-security": (v) => /max-age=\d{8,}/.test(v ?? ""),
+      "permissions-policy": (v) => /camera=\(self\)/.test(v ?? "") && /microphone=\(\)/.test(v ?? ""),
+      "content-security-policy": (v) => /frame-ancestors 'none'/.test(v ?? ""),
+    };
+    for (const [label, reply] of [["/login (page)", loginPage], ["/api/health (API)", await get("/api/health")], ["/icons/icon-192.png (static file)", iconPng], ["a redirect to /login", await get("/vehicles/x.png")]]) {
+      const missing = Object.entries(wanted).filter(([name, ok]) => !ok(reply.headers.get(name))).map(([name]) => `${name}=${reply.headers.get(name)}`);
+      check(`${label} carries all six security headers`, missing.length === 0, missing.join("; "));
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Refresh-token rotation.
+  // A phone trades its refresh token for a new pair every ~15 minutes. Each
+  // token works once. Three situations matter:
+  //   - a retry moments after a rotation (the first answer got lost) must
+  //     work, or bad reception would sign people out;
+  //   - two requests sent at the same instant must not confuse the server;
+  //   - a token presented long after it was rotated means it leaked, and the
+  //     whole family (every token descended from that login) is revoked.
+  // ---------------------------------------------------------------------
+  console.log("\n# refresh tokens");
+  {
+    const refresh = (refreshToken) => call("POST", "/api/v1/auth/refresh", { body: { refreshToken } });
+    const login = async () =>
+      (await call("POST", "/api/v1/auth/login", { body: { email: owner.email, password: PASSWORD } })).body.refreshToken;
+    const isPair = (b) => b.ok === true && typeof b.accessToken === "string" && typeof b.refreshToken === "string";
+
+    // Normal rotation, then a retry with the SAME token straight away.
+    const first = await login();
+    const rotated = expect("POST /auth/refresh rotates a refresh token", await refresh(first), 200, isPair);
+    const retried = expect(
+      "retrying with the just-rotated token (lost response) still works",
+      await refresh(first),
+      200,
+      (b) => isPair(b) && b.refreshToken !== rotated.body.refreshToken,
+    );
+    expect(
+      "the access token from the retry is accepted",
+      await call("GET", "/api/v1/me", { token: retried.body.accessToken }),
+      200,
+    );
+    expect("…and the retry did not revoke the family: the first successor still works", await refresh(rotated.body.refreshToken), 200, isPair);
+
+    // Two requests at the same instant with one token.
+    const racing = await login();
+    const [raceA, raceB] = await Promise.all([refresh(racing), refresh(racing)]);
+    check(
+      "two simultaneous uses of one token: both answered, with different successors",
+      raceA.status === 200 && raceB.status === 200 && raceA.body.refreshToken !== raceB.body.refreshToken,
+      `${raceA.status} / ${raceB.status}`,
+    );
+    if (database) {
+      // Only ONE of the two may have claimed the token (set usedAt); the other
+      // must have gone down the "retry" path. Either way the family has exactly
+      // the original plus two successors, and nothing was revoked.
+      const hashOf = (raw) => createHash("sha256").update(raw).digest("hex");
+      const original = database.prepare("SELECT familyId, usedAt FROM RefreshToken WHERE tokenHash = ?").get(hashOf(racing));
+      const family = database.prepare("SELECT usedAt, revokedAt FROM RefreshToken WHERE familyId = ?").all(original.familyId);
+      check(
+        "side effect: the raced token is marked used once; family = original + 2 successors, none revoked",
+        original.usedAt !== null && family.length === 3 && family.filter((row) => row.usedAt !== null).length === 1 && family.every((row) => row.revokedAt === null),
+        JSON.stringify(family),
+      );
+
+      // Reuse OUTSIDE the grace window. We can't wait a minute in a check, so
+      // move the "used at" time of the rotated token five minutes into the past.
+      const leaked = await login();
+      const successor = expect("rotate a token that will then be replayed late", await refresh(leaked), 200, isPair).body.refreshToken;
+      database.prepare("UPDATE RefreshToken SET usedAt = ? WHERE tokenHash = ?").run(Date.now() - 5 * 60 * 1000, hashOf(leaked));
+      expect401("a token replayed long after it was rotated is refused", await refresh(leaked));
+      expect401("…and that revoked the whole family: its successor is refused too", await refresh(successor));
+      const leakedFamily = database
+        .prepare("SELECT COUNT(*) AS n FROM RefreshToken WHERE revokedAt IS NULL AND familyId = (SELECT familyId FROM RefreshToken WHERE tokenHash = ?)")
+        .get(hashOf(leaked));
+      check("side effect: no token in the replayed family is still live", Number(leakedFamily.n) === 0, `${leakedFamily.n} live`);
+    } else {
+      skip("refresh: single claim and late-replay revocation", "set SCRATCH_DB");
+    }
+    expect401("an unknown refresh token is refused", await refresh("not-a-real-refresh-token"));
+    check("the original access token is unaffected by all of the above", (await call("GET", "/api/v1/me", { token: owner.token })).status === 200);
+  }
+
+  // ---------------------------------------------------------------------
+  // Sign-in: timing and rate limits.
+  // ---------------------------------------------------------------------
+  console.log("\n# sign-in (timing, per-email limit, missing IP header)");
+  {
+    const randomIp = () => `10.77.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
+    const login = (email, password, ip) => call("POST", "/api/v1/auth/login", { body: { email, password }, ip });
+
+    // Timing: "no such email" must take about as long as "wrong password".
+    // Both should cost one bcrypt comparison (a few hundred ms). Before the
+    // fix the unknown-email path skipped it and answered in a few ms, which
+    // let anyone find registered emails with a stopwatch.
+    const timed = async (email) => {
+      const started = performance.now();
+      const result = await login(email, "definitely-not-the-password", randomIp());
+      return { ms: performance.now() - started, status: result.status };
+    };
+    const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+    await timed(stranger.email); // warm-up: the first call may include compile time on a dev server
+    const known = [];
+    const unknown = [];
+    for (let round = 0; round < 3; round += 1) {
+      known.push(await timed(stranger.email));
+      unknown.push(await timed(`nobody-${Date.now()}-${round}@example.com`));
+    }
+    const knownMs = median(known.map((t) => t.ms));
+    const unknownMs = median(unknown.map((t) => t.ms));
+    check("wrong password and unknown email both answer 401", [...known, ...unknown].every((t) => t.status === 401));
+    check(
+      "unknown email takes about as long as a wrong password (no timing leak)",
+      unknownMs > 0.6 * knownMs && unknownMs < 1.67 * knownMs && unknownMs > 30,
+      `known ${knownMs.toFixed(0)} ms, unknown ${unknownMs.toFixed(0)} ms`,
+    );
+
+    // Per-email limit: 10 attempts per 15 minutes, no matter how many IPs.
+    const target = `limit-target-${Date.now()}@example.com`;
+    const statuses = [];
+    for (let attempt = 1; attempt <= 10; attempt += 1) statuses.push((await login(target, `guess-${attempt}`, randomIp())).status);
+    check("10 wrong guesses for one email from 10 different IPs are each answered 401", statuses.every((status) => status === 401), statuses.join(","));
+    const eleventh = await fetch(`${API}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "cf-connecting-ip": randomIp() },
+      body: JSON.stringify({ email: target, password: "guess-11" }),
+    });
+    check(
+      "the 11th guess for that email is 429 with a Retry-After header, even from a new IP",
+      eleventh.status === 429 && Number(eleventh.headers.get("retry-after")) > 0,
+      `status ${eleventh.status} retry-after ${eleventh.headers.get("retry-after")}`,
+    );
+    expect("another email is not affected by that limit", await login(owner.email, PASSWORD, randomIp()), 200, (b) => b.ok === true);
+
+    // No client-IP header at all: the request must still be limited (it used
+    // to skip the limiter). 20 an hour for sign-in, so by the 21st request a
+    // 429 must have appeared. Bodies are invalid on purpose — the IP limit is
+    // counted before the body is read, so this costs no password hashing.
+    // (If this server process already saw such requests in the last hour the
+    // 429 simply comes sooner.)
+    let limitedAt = 0;
+    for (let attempt = 1; attempt <= 21 && !limitedAt; attempt += 1) {
+      const reply = await call("POST", "/api/v1/auth/login", { rawBody: "{", ip: null });
+      if (reply.status === 429) limitedAt = attempt;
+    }
+    check("requests with no client-IP header are still rate-limited", limitedAt > 0, "no 429 within 21 requests");
   }
 
   // ---------------------------------------------------------------------
@@ -289,9 +518,13 @@ async function main() {
     200,
     (b) => b.reminders.length === 3,
   ).body.reminders;
+  // The original eleven fields plus the numeric/flag fields added so the
+  // phone can format reminders itself (see reminderJson in src/lib/reminders.ts).
   const reminderKeys = [
-    "detail", "id", "intervalMiles", "intervalMonths", "isActive", "label",
-    "lastDoneAt", "lastDoneMiles", "notes", "serviceType", "status",
+    "daysRemaining", "detail", "dueDate", "dueMiles", "id", "intervalMiles",
+    "intervalMonths", "isActive", "label", "lastDoneAt", "lastDoneMiles",
+    "lastDoneSource", "mileageIsEstimate", "milesRemaining", "needsLastDone",
+    "noDataReason", "notes", "odometerConfidence", "serviceType", "status", "trigger",
   ];
   check(
     "GET /reminders: each item has exactly the documented fields",
@@ -302,8 +535,24 @@ async function main() {
   const oilBefore = firstList.find((r) => r.id === oilReminder);
   check(
     "GET /reminders: Oil change starts overdue (due at 45,000, car at 50,000)",
-    oilBefore.status === "overdue" && oilBefore.detail === "overdue by 5000 mi",
+    // Overdue on BOTH sides: 5,000 mi past due and about 219 days past due
+    // (last done 400 days ago, 6-month interval). The text describes the side
+    // that is further past due at ~30 mi/day — here the date — and the
+    // numbers carry both.
+    oilBefore.status === "overdue" &&
+      oilBefore.dueMiles === 45000 &&
+      oilBefore.milesRemaining === -5000 &&
+      oilBefore.daysRemaining < -200 &&
+      oilBefore.trigger === "date" &&
+      oilBefore.detail === `overdue by ${Math.abs(oilBefore.daysRemaining)} d`,
     JSON.stringify(oilBefore),
+  );
+  const pausedInList = firstList.find((r) => r.id === pausedReminder);
+  check(
+    "GET /reminders: miles-only reminder 49,000 mi overdue reads with a thousands separator",
+    // Paused thing: every 1,000 mi, last done at 1 -> due at 1,001; car at 50,000.
+    pausedInList.detail === "overdue by 48,999 mi" && pausedInList.milesRemaining === -48999 && pausedInList.trigger === "miles",
+    JSON.stringify(pausedInList),
   );
   check(
     "GET /reminders: both overdue reminders come before anything else",
@@ -404,7 +653,7 @@ async function main() {
     "POST /service custom with a label is 201",
     await call("POST", `${base}/service`, {
       token: owner.token,
-      body: { serviceType: "custom", customLabel: "Ceramic coat", performedAt: daysAgo(10), odometer: 50100, diy: true },
+      body: { serviceType: "custom", customLabel: "Ceramic coat", performedAt: daysAgo(10), odometer: 49050, diy: true },
     }),
     201,
   ).body.id;
@@ -533,10 +782,13 @@ async function main() {
   // ---------------------------------------------------------------------
   console.log("\n# fuel");
   // Three full fills, 300 miles apart, 10 gallons each -> 30 mpg for #2 and #3.
+  // The odometers sit BELOW the vehicle's 50,000 reading from today because
+  // these fills are dated in the past: the API now refuses a back-dated
+  // reading that is higher than a later one (code "odometer_suspect").
   const fuelBodies = [
-    { filledAt: daysAgo(1.5), odometer: 51000, gallons: 10, pricePerGallon: 3.5 },
-    { filledAt: daysAgo(1.0), odometer: 51300, gallons: 10, pricePerGallon: 3.5, station: "Shell" },
-    { filledAt: daysAgo(0.5), odometer: 51600, gallons: 10, totalCost: 36 },
+    { filledAt: daysAgo(1.5), odometer: 49100, gallons: 10, pricePerGallon: 3.5 },
+    { filledAt: daysAgo(1.0), odometer: 49400, gallons: 10, pricePerGallon: 3.5, station: "Shell" },
+    { filledAt: daysAgo(0.5), odometer: 49700, gallons: 10, totalCost: 36 },
   ];
   const fuelIds = [];
   for (const [index, body] of fuelBodies.entries()) {
@@ -577,7 +829,7 @@ async function main() {
   expectNoAccess("GET /fuel/:id as a user with no access is 404", await call("GET", `${base}/fuel/${fuelIds[1]}`, { token: stranger.token }));
 
   // Edit gallons 10 -> 12: 300 mi / 12 gal = 25 mpg; total re-derived from $/gal.
-  const fuelPatch = { filledAt: fuelBodies[1].filledAt, odometer: 51300, gallons: 12, pricePerGallon: 3.5, station: "Shell", notes: "topped off" };
+  const fuelPatch = { filledAt: fuelBodies[1].filledAt, odometer: 49400, gallons: 12, pricePerGallon: 3.5, station: "Shell", notes: "topped off" };
   expect("PATCH /fuel/:id updates the fill-up", await call("PATCH", `${base}/fuel/${fuelIds[1]}`, { token: owner.token, body: fuelPatch }), 200, (b) => b.ok === true);
   const secondAfterPatch = await getFuel(fuelIds[1]);
   check(
@@ -591,7 +843,7 @@ async function main() {
     "PATCH /fuel/:id with totalCost only derives pricePerGallon",
     await call("PATCH", `${base}/fuel/${fuelIds[1]}`, {
       token: owner.token,
-      body: { filledAt: fuelBodies[1].filledAt, odometer: 51400, gallons: 10, totalCost: 40, pricePerGallon: null },
+      body: { filledAt: fuelBodies[1].filledAt, odometer: 49500, gallons: 10, totalCost: 40, pricePerGallon: null },
     }),
     200,
   );
@@ -609,7 +861,7 @@ async function main() {
     "PATCH /fuel/:id marking it a partial fill is 200",
     await call("PATCH", `${base}/fuel/${fuelIds[1]}`, {
       token: owner.token,
-      body: { filledAt: fuelBodies[1].filledAt, odometer: 51400, gallons: 10, partialFill: true },
+      body: { filledAt: fuelBodies[1].filledAt, odometer: 49500, gallons: 10, partialFill: true },
     }),
     200,
   );
@@ -617,7 +869,7 @@ async function main() {
     "side effect: a partial fill has no tripMpg and its gallons roll into the next fill (600 mi / 20 gal = 30)",
     (await getFuel(fuelIds[1])).tripMpg === null && (await getFuel(fuelIds[2])).tripMpg === 30,
   );
-  // Put it back to a plain full fill at 51,300 for the delete check below.
+  // Put it back to a plain full fill at 49,400 for the delete check below.
   await call("PATCH", `${base}/fuel/${fuelIds[1]}`, { token: owner.token, body: { ...fuelBodies[1] } });
   check("fill-ups restored to 30 mpg each", (await getFuel(fuelIds[1])).tripMpg === 30 && (await getFuel(fuelIds[2])).tripMpg === 30);
 
@@ -676,7 +928,24 @@ async function main() {
   expect401("POST /complete without a token is 401", await call("POST", completePath, { body: {} }));
   expectNoAccess("POST /complete as a user with no access is 404", await call("POST", completePath, { token: stranger.token, body: {} }));
   const beforeComplete = Date.now();
-  expect("POST /complete with an empty body marks the reminder done", await call("POST", completePath, { token: owner.token, body: {} }), 200, (b) => b.ok === true);
+  expect400(
+    "POST /complete with a doneAt in the future is 400",
+    await call("POST", completePath, { token: owner.token, body: { doneAt: new Date(Date.now() + 3 * 86_400_000).toISOString() } }),
+    "future",
+  );
+  expect(
+    "POST /complete with an empty body marks the reminder done and returns previous / applied / reminder",
+    await call("POST", completePath, { token: owner.token, body: {} }),
+    200,
+    (b) =>
+      b.ok === true &&
+      // What was saved before, so the phone can offer Undo...
+      b.previous.lastDoneMiles === null && b.previous.lastDoneAt === reminderPatch.lastDoneAt &&
+      // ...what was written, and where the mileage came from...
+      typeof b.applied.lastDoneAt === "string" && b.applied.milesSource === "observed" &&
+      // ...and the reminder as every other endpoint now reports it.
+      b.reminder.id === inspectionReminder && b.reminder.status === "ok",
+  );
   const inspectionAfterComplete = (await listReminders()).find((r) => r.id === inspectionReminder);
   const currentMilesNow = (await detail()).vehicle.currentMiles;
   check(
@@ -695,6 +964,16 @@ async function main() {
     JSON.stringify(inspectionExplicit),
   );
   expect("POST /complete with no body at all is 200", await call("POST", completePath, { token: owner.token }), 200);
+  expect(
+    "POST /complete with restore writes the given values back (Undo)",
+    await call("POST", completePath, { token: owner.token, body: { restore: { lastDoneMiles: 51234, lastDoneAt: explicitDoneAt } } }),
+    200,
+    (b) => b.applied.milesSource === "restored" && b.reminder.lastDoneMiles === 51234 && b.reminder.lastDoneAt === explicitDoneAt,
+  );
+  expect400(
+    "POST /complete with restore AND miles is 400",
+    await call("POST", completePath, { token: owner.token, body: { restore: { lastDoneMiles: 1, lastDoneAt: null }, miles: 2 } }),
+  );
 
   expect401("DELETE /reminders/:id without a token is 401", await call("DELETE", `${base}/reminders/${pausedReminder}`));
   expectNoAccess("DELETE /reminders/:id as a user with no access is 404", await call("DELETE", `${base}/reminders/${pausedReminder}`, { token: stranger.token }));
@@ -745,6 +1024,269 @@ async function main() {
   const detailTimeline = (await detail()).timeline;
   check("vehicle-detail timeline items carry the same three fields", detailTimeline.length > 0 && detailTimeline.every(timelineItemOk), JSON.stringify(detailTimeline[0]));
   check("timeline: a user with no vehicles gets nothing from this vehicle", (await call("GET", "/api/v1/timeline", { token: stranger.token })).body.items.length === 0);
+
+  // ---------------------------------------------------------------------
+  // 8. Fuel math, insights, odometer sanity, idempotency
+  // Uses two fresh vehicles on the second account so the numbers are exact.
+  // ---------------------------------------------------------------------
+  console.log("\n# fuel math + insights");
+  // Its own account: the free plan allows two vehicles, and the stranger
+  // account needs its allowance for the photo checks further down.
+  const mathUser = (await signUp("math")).token;
+  const newVehicle = async (nickname) =>
+    expect(
+      `POST /vehicles creates "${nickname}"`,
+      await call("POST", "/api/v1/vehicles", { token: mathUser, body: { nickname, year: 2019, make: "Honda", model: "CR-V" } }),
+      201,
+    ).body.vehicle.id;
+  const postFuel = (vehicle, body) => call("POST", `/api/v1/vehicles/${vehicle}/fuel`, { token: mathUser, body });
+  const fuelEntry = async (vehicle, id) => (await call("GET", `/api/v1/vehicles/${vehicle}/fuel/${id}`, { token: mathUser })).body.entry;
+  const insightFor = async (vehicle) =>
+    (await call("GET", "/api/v1/insights", { token: mathUser })).body.insights.find((i) => i.id === vehicle);
+  const full = (days, odometer, gallons, totalCost, extra = {}) => ({ filledAt: daysAgo(days), odometer, gallons, totalCost, ...extra });
+
+  // --- Vehicle A: cost per mile, average MPG, all-time vs 12 months -------
+  const carA = await newVehicle("Math A");
+  const a1 = (await postFuel(carA, full(20, 10000, 12, 50))).body.id;
+  const a2 = (await postFuel(carA, full(13, 10300, 10, 50))).body.id;
+  let insight = await insightFor(carA);
+  check(
+    "insights: two full $50 fills 300 mi apart -> costPerMile 0.167 (was 0.33), avgMpg 30, totalSpent 100, fillupCount 2",
+    insight.costPerMile === 0.167 && insight.avgMpg === 30 && insight.totalSpent === 100 && insight.fillupCount === 2,
+    JSON.stringify(insight),
+  );
+  check(
+    "insights: response shape (legacy flat fields + allTime + last12Months + series)",
+    JSON.stringify(Object.keys(insight).sort()) ===
+      JSON.stringify(["allTime", "avgMpg", "costPerMile", "fillupCount", "id", "last12Months", "name", "series", "totalSpent"]) &&
+      JSON.stringify(Object.keys(insight.allTime).sort()) ===
+        JSON.stringify(["avgMpg", "costPerMile", "fillupCount", "measuredCost", "measuredGallons", "measuredMiles", "totalSpent"]) &&
+      JSON.stringify(Object.keys(insight.last12Months).sort()) ===
+        JSON.stringify(["avgMpg", "costPerMile", "fillupCount", "measuredCost", "measuredGallons", "measuredMiles", "since", "totalSpent"]) &&
+      insight.allTime.measuredMiles === 300 && insight.allTime.measuredGallons === 10 && insight.allTime.measuredCost === 50,
+    JSON.stringify(insight),
+  );
+
+  await postFuel(carA, full(6, 10400, 5, 20));
+  insight = await insightFor(carA);
+  check(
+    "insights: 300 mi/10 gal + 100 mi/5 gal -> avgMpg 26.7 (miles / gallons), not 25.0 (mean of 30 and 20)",
+    insight.avgMpg === 26.7 && insight.costPerMile === 0.175 && insight.series.length === 2 && insight.series[0].mpg === 30 && insight.series[1].mpg === 20,
+    JSON.stringify(insight),
+  );
+
+  // Two fills from over a year ago (a 200-mile, 10-gallon, $30 trip), then
+  // mark the first recent fill "missed" so the year-long gap isn't a trip.
+  await postFuel(carA, full(400, 9000, 10, 30));
+  await postFuel(carA, full(390, 9200, 10, 30));
+  expect(
+    "PATCH /fuel/:id flags the first recent fill as 'missed previous fill-up'",
+    await call("PATCH", `/api/v1/vehicles/${carA}/fuel/${a1}`, { token: mathUser, body: { ...full(20, 10000, 12, 50), missedFill: true } }),
+    200,
+  );
+  insight = await insightFor(carA);
+  check(
+    "insights: existing fields are ALL-TIME (600 mi / 25 gal = 24 mpg, $100 / 600 mi = 0.167, $180 spent, 5 fill-ups)",
+    insight.avgMpg === 24 && insight.costPerMile === 0.167 && insight.totalSpent === 180 && insight.fillupCount === 5 &&
+      insight.allTime.avgMpg === 24 && insight.allTime.totalSpent === 180 && insight.allTime.measuredMiles === 600,
+    JSON.stringify(insight),
+  );
+  check(
+    "insights: last12Months is separate (400 mi / 15 gal = 26.7 mpg, $70 / 400 mi = 0.175, $120 spent, 3 fill-ups)",
+    insight.last12Months.avgMpg === 26.7 && insight.last12Months.costPerMile === 0.175 && insight.last12Months.totalSpent === 120 &&
+      insight.last12Months.fillupCount === 3 && insight.last12Months.measuredMiles === 400 && typeof insight.last12Months.since === "string",
+    JSON.stringify(insight.last12Months),
+  );
+  check("insights: series has one point per measured trip, oldest first (20, 30, 20)", JSON.stringify(insight.series.map((p) => p.mpg)) === "[20,30,20]", JSON.stringify(insight.series));
+
+  // lastMpg on the garage card survives a partial fill.
+  await postFuel(carA, { filledAt: daysAgo(2), odometer: 10500, gallons: 3, partialFill: true });
+  const cardA = (await call("GET", "/api/v1/vehicles", { token: mathUser })).body.vehicles.find((v) => v.id === carA);
+  check("GET /vehicles: lastMpg is the newest NON-NULL value after a partial fill (20, was null)", cardA.lastMpg === 20, JSON.stringify(cardA));
+  check("fill-up 2 still reads 30 mpg", (await fuelEntry(carA, a2)).tripMpg === 30);
+
+  // --- Vehicle B: MPG chain rules, odometer sanity, idempotency -----------
+  console.log("\n# mpg chain + odometer sanity");
+  const carB = await newVehicle("Math B");
+  const baseB = `/api/v1/vehicles/${carB}`;
+  await postFuel(carB, full(30, 1000, 10, 30));
+  await postFuel(carB, { filledAt: daysAgo(25), odometer: 1600, gallons: 5, partialFill: true, missedFill: true });
+  const afterMissed = (await postFuel(carB, full(20, 1900, 10, 30))).body.id;
+  check(
+    "MPG chain: partial fill flagged 'missed' voids the trip (null, was 900 / 15 = 60 mpg)",
+    (await fuelEntry(carB, afterMissed)).tripMpg === null,
+  );
+  const b4 = (await postFuel(carB, full(18, 2200, 10, 30))).body.id;
+  check("MPG chain: the trip AFTER that is clean again (300 / 10 = 30)", (await fuelEntry(carB, b4)).tripMpg === 30);
+
+  // An old receipt entered late: odometer lower than the entry before it.
+  const lateReceipt = full(17, 1500, 8, 24);
+  const refused = expect(
+    "POST /fuel lower than the previous reading is 400 odometer_suspect with the previous reading",
+    await postFuel(carB, lateReceipt),
+    400,
+    (b) =>
+      b.ok === false && b.code === "odometer_suspect" && b.reason === "lower_than_previous" && b.odometer === 1500 &&
+      b.previous.miles === 2200 && typeof b.previous.recordedAt === "string" && b.next === null &&
+      b.message === "That's lower than your last reading (2,200).",
+  );
+  void refused;
+  const lateId = expect(
+    "POST /fuel with confirmOdometer: true saves it anyway",
+    await postFuel(carB, { ...lateReceipt, confirmOdometer: true }),
+    200,
+    (b) => b.ok === true && b.deduped === false,
+  ).body.id;
+  const b6 = (await postFuel(carB, full(16, 2500, 10, 30))).body.id;
+  const b7 = (await postFuel(carB, full(15, 2800, 10, 30))).body.id;
+  check(
+    "MPG chain: the out-of-order entry has no MPG and is not an anchor (next fill null, was (2500-1500)/10 = 100 mpg)",
+    (await fuelEntry(carB, lateId)).tripMpg === null && (await fuelEntry(carB, b6)).tripMpg === null,
+    JSON.stringify([await fuelEntry(carB, lateId), await fuelEntry(carB, b6)]),
+  );
+  check("MPG chain: and the fill after that measures normally (30)", (await fuelEntry(carB, b7)).tripMpg === 30);
+
+  expect(
+    "POST /fuel 10,000 miles above a reading from a day earlier is 400 odometer_suspect (jump_too_large)",
+    await postFuel(carB, full(14, 12800, 10, 30)),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "jump_too_large" && b.previous.miles === 2800,
+  );
+  expect(
+    "POST /fuel back-dated above a later reading is 400 odometer_suspect (higher_than_next)",
+    await postFuel(carB, full(40, 5000, 10, 30)),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "higher_than_next" && b.previous === null && b.next.miles === 1000,
+  );
+  expect(
+    "PATCH /fuel/:id moving the odometer below the previous reading is 400 odometer_suspect",
+    await call("PATCH", `${baseB}/fuel/${b7}`, { token: mathUser, body: full(15, 100, 10, 30) }),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "lower_than_previous",
+  );
+  expect(
+    "PATCH /fuel/:id that leaves odometer and date alone is not questioned, even on an entry saved by override",
+    await call("PATCH", `${baseB}/fuel/${lateId}`, { token: mathUser, body: { ...lateReceipt, notes: "old receipt" } }),
+    200,
+  );
+  expect(
+    "POST /service with a suspect odometer is 400 odometer_suspect",
+    await call("POST", `${baseB}/service`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(3), odometer: 100 } }),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "lower_than_previous" && b.previous.miles === 2800,
+  );
+  const overrideService = expect(
+    "POST /service with confirmOdometer: true is 201",
+    await call("POST", `${baseB}/service`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(3), odometer: 100, confirmOdometer: true } }),
+    201,
+  ).body.id;
+  expect(
+    "PATCH /service/:id to another suspect odometer is 400 odometer_suspect",
+    await call("PATCH", `${baseB}/service/${overrideService}`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(3), odometer: 50 } }),
+    400,
+    (b) => b.code === "odometer_suspect",
+  );
+  expect("DELETE /service/:id removes the override entry", await call("DELETE", `${baseB}/service/${overrideService}`, { token: mathUser }), 200);
+  expect(
+    "POST /odometer lower than the last reading is 400 odometer_suspect",
+    await call("POST", `${baseB}/odometer`, { token: mathUser, body: { miles: 1 } }),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "lower_than_previous" && b.previous.miles === 2800,
+  );
+  expect(
+    "POST /odometer with confirmOdometer: true is 201",
+    await call("POST", `${baseB}/odometer`, { token: mathUser, body: { miles: 2790, recordedAt: daysAgo(14.5), confirmOdometer: true } }),
+    201,
+  );
+
+  // Validation parity.
+  const goodFill = full(10, 3100, 10, 30);
+  expect400("POST /fuel with filledAt null is 400 (was stored as 1970)", await postFuel(carB, { ...goodFill, filledAt: null }), "filledAt");
+  expect400("POST /fuel dated 2 days in the future is 400", await postFuel(carB, { ...goodFill, filledAt: daysAgo(-2) }), "future");
+  expect400("POST /fuel with a date-time that has no time zone is 400", await postFuel(carB, { ...goodFill, filledAt: "2026-01-05T10:00:00" }), "time zone");
+  expect400("POST /fuel with 501 gallons is 400", await postFuel(carB, { ...goodFill, gallons: 501 }), "gallons");
+  expect400("POST /fuel with totalCost 0 is 400 (cost must be positive)", await postFuel(carB, { ...goodFill, totalCost: 0 }), "totalCost");
+  expect400("POST /fuel with octane 60 is 400", await postFuel(carB, { ...goodFill, octane: 60 }), "octane");
+  expect400(
+    "POST /service dated 2 days in the future is 400",
+    await call("POST", `${baseB}/service`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(-2), odometer: 3000 } }),
+    "future",
+  );
+  expect400("POST /odometer dated 2 days in the future is 400", await call("POST", `${baseB}/odometer`, { token: mathUser, body: { miles: 3000, recordedAt: daysAgo(-2) } }), "future");
+
+  // Idempotency.
+  console.log("\n# idempotency");
+  const withClientId = { ...goodFill, clientId: `check-${Date.now()}` };
+  const firstPush = expect("POST /fuel with a clientId is 200", await postFuel(carB, withClientId), 200, (b) => b.deduped === false).body.id;
+  check("that fill-up measures 300 / 10 = 30 mpg", (await fuelEntry(carB, firstPush)).tripMpg === 30);
+  if (database) {
+    // Simulate the old half-finished save: the entry exists, but its odometer
+    // row was never written and its MPG was never computed.
+    database.prepare("DELETE FROM OdometerReading WHERE sourceId = ? AND source = 'fuel'").run(firstPush);
+    database.prepare("UPDATE FuelEntry SET tripMiles = NULL, tripMpg = NULL WHERE id = ?").run(firstPush);
+    expect("retry with the same clientId is 200 deduped", await postFuel(carB, withClientId), 200, (b) => b.deduped === true && b.id === firstPush);
+    const mirror = database.prepare("SELECT COUNT(*) AS n, MAX(miles) AS miles FROM OdometerReading WHERE sourceId = ? AND source = 'fuel'").get(firstPush);
+    check(
+      "the deduped retry REPAIRED the missing odometer row and the MPG",
+      mirror.n === 1 && mirror.miles === 3100 && (await fuelEntry(carB, firstPush)).tripMpg === 30,
+      JSON.stringify(mirror),
+    );
+  } else {
+    skip("deduped retry repairs a half-saved entry", "set SCRATCH_DB");
+  }
+  const noClientId = full(8, 3400, 10, 30);
+  const original = expect("POST /fuel without a clientId is 200", await postFuel(carB, noClientId), 200, (b) => b.deduped === false).body.id;
+  expect(
+    "the identical POST again (same minute, odometer, gallons) returns the existing entry, not a second one",
+    await postFuel(carB, noClientId),
+    200,
+    (b) => b.deduped === true && b.id === original,
+  );
+  if (database) {
+    const twins = database.prepare("SELECT COUNT(*) AS n FROM FuelEntry WHERE vehicleId = ? AND odometer = 3400").get(carB);
+    check("only one row exists for that fill-up", twins.n === 1, JSON.stringify(twins));
+    const orphans = database
+      .prepare(
+        "SELECT (SELECT COUNT(*) FROM FuelEntry WHERE vehicleId = ?) AS fills, (SELECT COUNT(*) FROM OdometerReading WHERE vehicleId = ? AND source = 'fuel') AS mirrors",
+      )
+      .get(carB, carB);
+    check("every fill-up on the vehicle has exactly one odometer row", orphans.fills === orphans.mirrors, JSON.stringify(orphans));
+  } else {
+    skip("no duplicate rows / one odometer row per fill-up", "set SCRATCH_DB");
+  }
+  // Atomicity: make the SECOND step of a save (the odometer row) fail and
+  // confirm the first step (the fill-up row) is rolled back with it, then
+  // that the phone's retry with the same clientId saves everything.
+  if (database) {
+    database.exec(
+      "CREATE TRIGGER check_fail_odometer BEFORE INSERT ON OdometerReading WHEN NEW.miles = 3555 BEGIN SELECT RAISE(ABORT, 'check-mobile-api forced failure'); END;",
+    );
+    const doomed = { ...full(7.75, 3555, 5, 15, { partialFill: true }), clientId: `check-atomic-${Date.now()}` };
+    let failedPush;
+    try {
+      failedPush = await postFuel(carB, doomed);
+    } finally {
+      database.exec("DROP TRIGGER check_fail_odometer;");
+    }
+    check("a failure while writing the odometer row answers 500", failedPush.status === 500, show(failedPush));
+    const leftBehind = database.prepare("SELECT COUNT(*) AS n FROM FuelEntry WHERE vehicleId = ? AND odometer = 3555").get(carB);
+    check("and leaves NO half-saved fill-up behind (the whole write rolled back)", leftBehind.n === 0, JSON.stringify(leftBehind));
+    const retried = expect("the retry with the same clientId then saves it for real", await postFuel(carB, doomed), 200, (b) => b.deduped === false);
+    const retriedMirror = database.prepare("SELECT COUNT(*) AS n FROM OdometerReading WHERE sourceId = ? AND source = 'fuel'").get(retried.body.id);
+    check("with its odometer row", retriedMirror.n === 1, JSON.stringify(retriedMirror));
+    await call("DELETE", `${baseB}/fuel/${retried.body.id}`, { token: mathUser });
+  } else {
+    skip("a failed write rolls back completely", "set SCRATCH_DB");
+  }
+
+  // Ten different fill-ups at once: every write is its own transaction and
+  // SQLite takes one writer at a time, so none may fail or lose its MPG.
+  const burst = await Promise.all(
+    Array.from({ length: 10 }, (_, i) => postFuel(carB, full(7 - i * 0.5, 3700 + i * 300, 10, 30))),
+  );
+  check("10 concurrent POST /fuel all succeed", burst.every((r) => r.status === 200 && r.body.ok === true), burst.map((r) => r.status).join(","));
+  const burstMpg = await Promise.all(burst.filter((r) => r.body?.id).map((r) => fuelEntry(carB, r.body.id)));
+  check("and every one of them ends up at 30 mpg", burstMpg.length === 10 && burstMpg.every((e) => e.tripMpg === 30), JSON.stringify(burstMpg.map((e) => e.tripMpg)));
 
   // ---------------------------------------------------------------------
   // 6. Vehicle edit + archive
@@ -804,7 +1346,7 @@ async function main() {
     setShare("member");
     const member = stranger.token;
     expect("member can POST /odometer", await call("POST", `${base}/odometer`, { token: member, body: { miles: 52400 } }), 201);
-    const memberService = expect("member can POST /service", await call("POST", `${base}/service`, { token: member, body: { serviceType: "wiper_blades", performedAt: daysAgo(0.1), odometer: 52400 } }), 201).body.id;
+    const memberService = expect("member can POST /service", await call("POST", `${base}/service`, { token: member, body: { serviceType: "wiper_blades", performedAt: new Date().toISOString(), odometer: 52400 } }), 201).body.id;
     expect("member can DELETE /service/:id", await call("DELETE", `${base}/service/${memberService}`, { token: member }), 200);
     expect("member can POST /complete", await call("POST", `${base}/reminders/${oilReminder}/complete`, { token: member, body: {} }), 200);
     expectNoAccess("member cannot PATCH the vehicle (owner only)", await call("PATCH", base, { token: member, body: vehiclePatch }));
@@ -830,6 +1372,255 @@ async function main() {
     check("side effect: DELETE /service/:id removed the receipt file from disk", !stillThere);
   } else {
     skip("DELETE /service/:id removes the receipt file", "set SCRATCH_DB and SCRATCH_DATA_DIR");
+  }
+
+  // ---------------------------------------------------------------------
+  // Photos: two users, each with a vehicle. Nothing one of them does may
+  // touch the other's photos.
+  // ---------------------------------------------------------------------
+  console.log("\n# photos");
+  {
+    const photosPath = `${base}/photos`;
+    const strangerCar = (
+      await call("POST", "/api/v1/vehicles", {
+        token: stranger.token,
+        body: { nickname: "Stranger Car", year: 2018, make: "Toyota", model: "Corolla", currentMiles: 30000 },
+      })
+    ).body.vehicle.id;
+    const strangerPhotosPath = `/api/v1/vehicles/${strangerCar}/photos`;
+    const strangerService = (
+      await call("POST", `/api/v1/vehicles/${strangerCar}/service`, {
+        token: stranger.token,
+        body: { serviceType: "wiper_blades", performedAt: daysAgo(1), odometer: 30000 },
+      })
+    ).body.id;
+
+    const add = async (path, token, label, fields = { kind: "vehicle" }) => upload(path, { token, bytes: fakeJpeg(label), fields });
+    const p1 = expect("POST /photos uploads a photo", await add(photosPath, owner.token, "p1"), 200, (b) => b.ok === true && b.id).body.id;
+    const p2 = (await add(photosPath, owner.token, "p2")).body.id;
+    const p3 = (await add(photosPath, owner.token, "p3")).body.id;
+    const s1 = (await add(strangerPhotosPath, stranger.token, "s1")).body.id;
+    const s2 = (await add(strangerPhotosPath, stranger.token, "s2")).body.id;
+    check("both users have photos to test with", Boolean(p1 && p2 && p3 && s1 && s2));
+    const order = async (path, token) => (await call("GET", path, { token })).body.photos.map((photo) => photo.id).join(",");
+    const reorder = (token, orderedIds) => call("POST", "/api/v1/photos/reorder", { token, body: { orderedIds } });
+
+    expectNoAccess("POST /photos to a vehicle you have no access to is 404", await add(photosPath, stranger.token, "intruder"));
+    expect401("POST /photos/reorder without a token is 401", await reorder(null, [p1, p2]));
+
+    // Reorder: the happy path first.
+    check("photos start in upload order", (await order(photosPath, owner.token)) === [p1, p2, p3].join(","));
+    expect("POST /photos/reorder applies the new order", await reorder(owner.token, [p3, p1, p2]), 200, (b) => b.ok === true);
+    check("side effect: GET /photos returns the new order", (await order(photosPath, owner.token)) === [p3, p1, p2].join(","));
+
+    // The defect: only the FIRST id was checked. Lead with one of your own
+    // photos and the rest could be anybody's.
+    expectNoAccess("reorder with a stranger's photo ids after one of your own is 404", await reorder(owner.token, [p1, s2, s1]));
+    check("side effect: the stranger's photo order is untouched", (await order(strangerPhotosPath, stranger.token)) === [s1, s2].join(","));
+    check("side effect: a refused reorder changed none of the caller's own photos either", (await order(photosPath, owner.token)) === [p3, p1, p2].join(","));
+    expectNoAccess("reorder of only someone else's photos is 404", await reorder(stranger.token, [p2, p1, p3]));
+    check("side effect: the owner's order is untouched", (await order(photosPath, owner.token)) === [p3, p1, p2].join(","));
+    expectNoAccess("reorder with an unknown id is 404", await reorder(owner.token, [p1, MISSING]));
+    expect("reorder with the same id listed twice is accepted (first position wins)", await reorder(owner.token, [p1, p2, p1, p3]), 200);
+    check("side effect: order is p1, p2, p3", (await order(photosPath, owner.token)) === [p1, p2, p3].join(","));
+
+    // Attaching a photo to a service entry / issue: it must be THIS vehicle's.
+    const attached = expect(
+      "POST /photos attached to this vehicle's own service entry is 200",
+      await add(photosPath, owner.token, "receipt", { kind: "receipt", serviceEntryId: serviceId }),
+      200,
+      (b) => b.ok === true && b.id,
+    ).body.id;
+    check(
+      "side effect: it is listed under ?serviceEntryId=",
+      (await order(`${photosPath}?serviceEntryId=${serviceId}`, owner.token)) === attached,
+    );
+    expect400(
+      "POST /photos with ANOTHER vehicle's serviceEntryId is 400",
+      await add(photosPath, owner.token, "planted", { kind: "receipt", serviceEntryId: strangerService }),
+      "service entry",
+    );
+    check(
+      "side effect: nothing was attached to the stranger's service entry",
+      (await order(`${strangerPhotosPath}?serviceEntryId=${strangerService}`, stranger.token)) === "",
+    );
+    expect400("POST /photos with an unknown serviceEntryId is 400", await add(photosPath, owner.token, "x", { kind: "receipt", serviceEntryId: MISSING }), "service entry");
+    expect400("POST /photos with an unknown issueId is 400", await add(photosPath, owner.token, "x", { kind: "damage", issueId: MISSING }), "issue");
+    expect400(
+      "POST /photos with both serviceEntryId and issueId is 400",
+      await add(photosPath, owner.token, "x", { kind: "other", serviceEntryId: serviceId, issueId: MISSING }),
+      "not both",
+    );
+
+    // Delete: the row and the stored file.
+    expectNoAccess("DELETE /photos/:id of someone else's photo is 404", await call("DELETE", `/api/v1/photos/${p2}`, { token: stranger.token }));
+    expect("…and the photo is still served to its owner", await call("GET", `/api/v1/photos/${p2}/file`, { token: owner.token }), 200);
+    const photoDataDir = process.env.SCRATCH_DATA_DIR ?? null;
+    if (database && photoDataDir) {
+      const { access } = await import("node:fs/promises");
+      const { join } = await import("node:path");
+      const onDisk = (key) => access(join(photoDataDir, "photos", key)).then(() => true, () => false);
+      const keyOf = (id) => database.prepare("SELECT storageKey FROM Photo WHERE id = ?").get(id).storageKey;
+      const [key1, key2] = [keyOf(p1), keyOf(p2)];
+      check("before delete: the photo's file is on disk", await onDisk(key1));
+      expect("DELETE /photos/:id deletes a photo", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }), 200, (b) => b.ok === true);
+      check("side effect: DELETE /photos/:id removed the stored file from disk", !(await onDisk(key1)));
+      check("side effect: other photos' files are still on disk", await onDisk(key2));
+    } else {
+      skip("DELETE /photos/:id removes the stored file", "set SCRATCH_DB and SCRATCH_DATA_DIR");
+      expect("DELETE /photos/:id deletes a photo", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }), 200, (b) => b.ok === true);
+    }
+    expectNoAccess("the deleted photo is gone (GET file is 404)", await call("GET", `/api/v1/photos/${p1}/file`, { token: owner.token }));
+    const remaining = (await order(photosPath, owner.token)).split(",");
+    check(
+      "side effect: the deleted photo is no longer listed, the others are",
+      !remaining.includes(p1) && remaining.length === 3 && [p2, p3, attached].every((id) => remaining.includes(id)),
+      remaining.join(","),
+    );
+    expectNoAccess("deleting it a second time is 404", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }));
+  }
+
+  // ---------------------------------------------------------------------
+  // Upload limits: wrong type / too large / not a form must be refused with
+  // a clear 400 or 413 in the usual JSON shape — never a 500 — and without
+  // the server swallowing the whole body first.
+  // ---------------------------------------------------------------------
+  console.log("\n# uploads (type and size limits)");
+  const MB = 1024 * 1024;
+  /** A hand-built multipart body, sent as a stream so there is NO Content-Length header. */
+  const streamedUpload = async (path, token, megabytes) => {
+    const boundary = `----check${Date.now()}`;
+    const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`);
+    const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+    let sent = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (sent === 0) controller.enqueue(head);
+        if (sent < megabytes) {
+          controller.enqueue(Buffer.alloc(MB, 0x41));
+          sent += 1;
+        } else {
+          controller.enqueue(tail);
+          controller.close();
+        }
+      },
+    });
+    try {
+      const response = await fetch(`${API}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "cf-connecting-ip": RUN_IP, "Content-Type": `multipart/form-data; boundary=${boundary}` },
+        body,
+        duplex: "half",
+      });
+      return { status: response.status, body: await response.json().catch(() => null) };
+    } catch (error) {
+      // The server may hang up as soon as it has seen too much; that is a refusal too.
+      return { status: 0, body: null, error: String(error?.cause?.code ?? error) };
+    }
+  };
+  const uploadError = (status, code) => (b) => b.ok === false && b.code === code && typeof b.message === "string" && b.message.length > 0;
+  {
+    const photosPath = `${base}/photos`;
+    const photoCount = async () => (await call("GET", photosPath, { token: owner.token })).body.photos.length;
+    const before = await photoCount();
+    expect(
+      "POST /photos with a non-image file is 400 unsupported_type",
+      await upload(photosPath, { token: owner.token, bytes: Buffer.from("just some text"), type: "text/plain", filename: "notes.txt" }),
+      400,
+      uploadError(400, "unsupported_type"),
+    );
+    expect(
+      "POST /photos with a file just over 10 MB is 413 file_too_large",
+      await upload(photosPath, { token: owner.token, bytes: Buffer.alloc(10 * MB + 1, 0x41) }),
+      413,
+      uploadError(413, "file_too_large"),
+    );
+    expect(
+      "POST /photos with a 13 MB request is 413 (refused from Content-Length)",
+      await upload(photosPath, { token: owner.token, bytes: Buffer.alloc(13 * MB, 0x41) }),
+      413,
+      uploadError(413, "file_too_large"),
+    );
+    const streamed = await streamedUpload(photosPath, owner.token, 13);
+    check(
+      "POST /photos streaming 13 MB with no Content-Length is cut off (413)",
+      streamed.status === 413 && streamed.body?.code === "file_too_large",
+      JSON.stringify(streamed),
+    );
+    expect("POST /photos with no file is 400", await upload(photosPath, { token: owner.token, fields: { kind: "vehicle" } }), 400, uploadError(400, "invalid_upload"));
+    expect("POST /photos with a JSON body instead of a form is 400", await call("POST", photosPath, { token: owner.token, body: { file: "nope" } }), 400, uploadError(400, "invalid_upload"));
+    expect("POST /photos with a broken multipart body is 400", await fetch(`${API}${photosPath}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${owner.token}`, "cf-connecting-ip": RUN_IP, "Content-Type": "multipart/form-data; boundary=xyz" },
+      body: "this is not multipart at all",
+    }).then(async (response) => ({ status: response.status, body: await response.json().catch(() => null) })), 400, (b) => b?.ok === false);
+    check("side effect: none of the refused uploads created a photo", (await photoCount()) === before);
+    expect("a normal upload still works after all that", await upload(photosPath, { token: owner.token, bytes: fakeJpeg("ok"), fields: { kind: "vehicle" } }), 200, (b) => b.ok === true);
+  }
+
+  // ---------------------------------------------------------------------
+  // Pump-photo scan (POST /ocr/fuel). Needs the server started with
+  // OCR_TRANSPORT=stub (the dev-server script does this) so no photo leaves
+  // this machine and no API key is needed.
+  // ---------------------------------------------------------------------
+  console.log("\n# scan (POST /ocr/fuel)");
+  {
+    const SCAN = "/api/v1/ocr/fuel";
+    const scanner = await signUp("scanner"); // a fresh free account: 3 scans a month, none used
+    const scan = (options = {}) => upload(SCAN, { token: scanner.token, bytes: fakeJpeg("pump"), filename: "scan.jpg", ...options });
+
+    expect401("POST /ocr/fuel without a token is 401", await upload(SCAN, { bytes: fakeJpeg("pump") }));
+    expect("POST /ocr/fuel before AI consent is 403 ai_consent_required", await scan(), 403, (b) => b.code === "ai_consent_required");
+    expect("grant AI consent", await call("POST", "/api/v1/consent/ai", { token: scanner.token, body: { granted: true } }), 200);
+
+    // Bad uploads: clear 400 / 413, never 500, and they must not use up a scan.
+    expect("scan with a non-image file is 400 unsupported_type", await scan({ bytes: Buffer.from("hello"), type: "text/plain", filename: "a.txt" }), 400, uploadError(400, "unsupported_type"));
+    expect("scan with a HEIC photo is 400 unsupported_type (the model can't read HEIC)", await scan({ type: "image/heic", filename: "a.heic" }), 400, uploadError(400, "unsupported_type"));
+    expect("scan with a file just over 10 MB is 413 file_too_large", await scan({ bytes: Buffer.alloc(10 * MB + 1, 0x41) }), 413, uploadError(413, "file_too_large"));
+    expect("scan with a 13 MB request is 413 file_too_large", await scan({ bytes: Buffer.alloc(13 * MB, 0x41) }), 413, uploadError(413, "file_too_large"));
+    const streamedScan = await streamedUpload(SCAN, scanner.token, 13);
+    check("scan streaming 13 MB with no Content-Length is cut off (413)", streamedScan.status === 413, JSON.stringify(streamedScan));
+    expect("scan with no file is 400", await scan({ bytes: null, fields: { note: "no file here" } }), 400, uploadError(400, "invalid_upload"));
+    expect("scan with a JSON body instead of a form is 400", await call("POST", SCAN, { token: scanner.token, body: {} }), 400, uploadError(400, "invalid_upload"));
+    if (database && scanner.userId) {
+      const usage = database.prepare("SELECT COUNT(*) AS n FROM OcrUsage WHERE userId = ?").get(scanner.userId);
+      check("side effect: refused uploads used none of the scan quota", Number(usage.n) === 0, `${usage.n} rows`);
+    } else {
+      skip("refused uploads used none of the scan quota", "set SCRATCH_DB");
+    }
+
+    // Quota. A free account gets 3 scans a month. The server reserves a scan
+    // BEFORE calling the model, so requests sent together can't all slip
+    // through, and gives the reservation back if the model call fails.
+    const usageRows = () =>
+      database && scanner.userId ? Number(database.prepare("SELECT COUNT(*) AS n FROM OcrUsage WHERE userId = ?").get(scanner.userId).n) : null;
+
+    // A scan that FAILS at the model must not cost a scan. (The stub fails
+    // when the image contains this marker.)
+    const failing = Buffer.concat([fakeJpeg("fail"), Buffer.from("stub-ocr-please-fail")]);
+    expect("a scan the model fails on is 502", await scan({ bytes: failing }), 502, (b) => b.ok === false);
+    if (usageRows() !== null) check("side effect: the failed scan's reservation was released (0 used)", usageRows() === 0, `${usageRows()} rows`);
+
+    // Ten at once: exactly three may succeed.
+    const burst = await Promise.all(Array.from({ length: 10 }, () => scan()));
+    const tally = burst.reduce((counts, reply) => ({ ...counts, [reply.status]: (counts[reply.status] ?? 0) + 1 }), {});
+    check(
+      "10 scans sent at once on a free account: exactly 3 succeed, 7 are 402 quota_exceeded",
+      tally[200] === 3 && tally[402] === 7 && burst.filter((r) => r.status === 402).every((r) => r.body.code === "quota_exceeded" && r.body.limit === 3),
+      JSON.stringify(tally),
+    );
+    check(
+      "the successful scans return fields and a quota within the limit",
+      burst.filter((r) => r.status === 200).every((r) => r.body.ok === true && r.body.fields?.gallons > 0 && r.body.quota.limit === 3 && r.body.quota.used <= 3),
+    );
+    if (usageRows() !== null) check("side effect: exactly 3 scans are recorded", usageRows() === 3, `${usageRows()} rows`);
+    expect(
+      "one more scan is 402 with used 3 of 3",
+      await scan(),
+      402,
+      (b) => b.code === "quota_exceeded" && b.used === 3 && b.limit === 3,
+    );
+    expect("a failing scan when the quota is already used up is 402, not 502 (nothing is sent to the model)", await scan({ bytes: failing }), 402);
   }
 
   console.log("\n# archive");
