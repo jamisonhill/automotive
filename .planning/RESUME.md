@@ -9,9 +9,8 @@
 - `main` adds the review fixes (garage-mobile `docs/reviews/2026-12-22-pre-launch-review.md`):
   security hardening, household vehicles shared, one fuel and reminder math, odometer
   checks, /support page. Deployed 2026-12-22.
-- Production runs image ee04cabf = `main` cd20d11: service detail API (migration
-  `20261222085309_service_detail`) and `POST /api/webhooks/app-store`. `main` is one commit
-  ahead (ce4c390, quieter sweep log); not urgent, deploy with the next change.
+- Production runs image e3d8d283 = `main` 81b204e (2026-12-22): service detail API,
+  `POST /api/webhooks/app-store`, quieter sweep log, 1.0 legal wording.
 - Checks on `main`: check-mobile-api 430, check-account 144, check-purchases 120,
   check-reminders 49, check-household 15, `npm test` 78, `npm run test:reminders` 49.
 
