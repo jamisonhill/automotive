@@ -16,8 +16,15 @@
 export type OdometerConfidence = "observed" | "projected" | "stale";
 
 export interface OdometerEstimate {
+  /**
+   * Best guess at the odometer right now. Equal to the last reading when
+   * 'observed' or 'stale'; pushed forward at the usual pace when 'projected'.
+   */
   miles: number | null;
+  /** Date of the last valid reading (see currentOdometerReading). */
   asOf: Date | null;
+  /** The last valid reading itself, never projected. Null with no readings. */
+  lastReadingMiles: number | null;
   /**
    * 'observed'  — a reading within OBSERVED_WINDOW_DAYS; use as-is.
    * 'projected' — extrapolated from recent driving rate; usable for alerts.
@@ -39,6 +46,94 @@ export const MAX_MILES_PER_DAY = 200;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+/** One odometer reading, as stored: the mileage and when it was recorded. */
+export interface OdometerPoint {
+  miles: number;
+  recordedAt: Date;
+}
+
+/**
+ * Drop readings that cannot be right because they break the one rule an
+ * odometer always obeys: it never goes down.
+ *
+ * How: put the readings in date order, then keep the LONGEST run of readings
+ * whose mileage never decreases (ties are broken toward the run that ends on
+ * the most recent date). Everything outside that run is treated as a typo.
+ *
+ * Examples (in date order):
+ *   50,000  51,000  152,000  52,000  53,000  -> 152,000 is dropped (typo high)
+ *   50,000  51,000    5,200  53,000          -> 5,200 is dropped (typo low)
+ *   50,000  51,000   52,000   5,300          -> 5,300 is dropped (newest is a typo)
+ *   50,000  51,000   50,500                  -> 51,000 is dropped: with nothing
+ *       else to go on, two readings disagree and the newer one is believed.
+ *
+ * What could go wrong: a typo that is HIGHER than everything before it and is
+ * also the newest reading (50,000 51,000 152,000) cannot be told apart from a
+ * real reading until a later, lower one arrives. Until then it is believed.
+ *
+ * Returns the kept readings, oldest first. Pure: no database, no clock.
+ */
+export function validOdometerReadings(readings: OdometerPoint[]): OdometerPoint[] {
+  if (readings.length === 0) return [];
+
+  // Oldest first. Two readings at the same instant go lower-mileage first so
+  // they can both be kept.
+  const sorted = [...readings].sort(
+    (a, b) => a.recordedAt.getTime() - b.recordedAt.getTime() || a.miles - b.miles,
+  );
+
+  // Classic "longest non-decreasing subsequence", the simple O(n^2) version.
+  // Callers pass at most a few hundred readings, so this is cheap.
+  //   runLength[i] = how many readings are in the best run ending at i
+  //   previous[i]  = the reading before i in that run (-1 = i starts the run)
+  const runLength: number[] = new Array(sorted.length).fill(1);
+  const previous: number[] = new Array(sorted.length).fill(-1);
+  for (let i = 0; i < sorted.length; i += 1) {
+    for (let j = 0; j < i; j += 1) {
+      if (sorted[j]!.miles > sorted[i]!.miles) continue; // would go backwards
+      const candidateLength = runLength[j]! + 1;
+      const best = previous[i]!;
+      // Take j when it makes a longer run. When it only ties, take it if its
+      // mileage is at least as close to reading i as the current choice —
+      // so in "50,000  5,200  53,000" the run kept is 50,000 -> 53,000, and
+      // the far-off 5,200 is the one dropped.
+      const longer = candidateLength > runLength[i]!;
+      const tiesButCloser =
+        candidateLength === runLength[i]! && best !== -1 && sorted[j]!.miles >= sorted[best]!.miles;
+      if (longer || tiesButCloser) {
+        runLength[i] = candidateLength;
+        previous[i] = j;
+      }
+    }
+  }
+
+  // The best run is the longest one; `>=` prefers the one that ends latest.
+  let end = 0;
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (runLength[i]! >= runLength[end]!) end = i;
+  }
+
+  // Walk the run backwards, then flip it so the result is oldest first.
+  const kept: OdometerPoint[] = [];
+  for (let i = end; i !== -1; i = previous[i]!) kept.push(sorted[i]!);
+  return kept.reverse();
+}
+
+/**
+ * THE definition of "current mileage" as a recorded fact: the most recent
+ * reading (by date) that survives validOdometerReadings(). Null when the
+ * vehicle has no readings at all.
+ *
+ * Use this anywhere the app shows or reasons about the last known odometer,
+ * so a single mistyped reading does not win just because it is the largest
+ * number or the newest row. (For "where is the odometer probably TODAY", use
+ * estimateCurrentMiles below, which starts from this reading.)
+ */
+export function currentOdometerReading(readings: OdometerPoint[]): OdometerPoint | null {
+  const valid = validOdometerReadings(readings);
+  return valid.length > 0 ? valid[valid.length - 1]! : null;
+}
+
 /**
  * Estimate the current odometer from reading history.
  *
@@ -47,27 +142,30 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
  * fat-fingered entry in the middle (which a regression would smear). Rate is
  * clamped to [MIN, MAX] mi/day.
  *
+ * Readings that break odometer order (typos) are ignored first — see
+ * validOdometerReadings — so one bad row can neither become "the newest
+ * reading" nor bend the driving rate.
+ *
  * @param readings unsorted list of {miles, recordedAt}
  * @param now      injectable clock
  */
 export function estimateCurrentMiles(
-  readings: { miles: number; recordedAt: Date }[],
+  readings: OdometerPoint[],
   now: Date,
 ): OdometerEstimate {
-  if (readings.length === 0) {
+  // Already sorted oldest -> newest, with out-of-order readings removed.
+  const sorted = validOdometerReadings(readings);
+  if (sorted.length === 0) {
     return {
       miles: null,
       asOf: null,
+      lastReadingMiles: null,
       confidence: "stale",
       milesPerDay: null,
       daysSinceReading: null,
     };
   }
 
-  // Sort ascending by time so [0] is oldest, [last] is newest.
-  const sorted = [...readings].sort(
-    (a, b) => a.recordedAt.getTime() - b.recordedAt.getTime(),
-  );
   const newest = sorted[sorted.length - 1]!;
   const daysSinceReading = (now.getTime() - newest.recordedAt.getTime()) / MS_PER_DAY;
 
@@ -76,6 +174,7 @@ export function estimateCurrentMiles(
     return {
       miles: newest.miles,
       asOf: newest.recordedAt,
+      lastReadingMiles: newest.miles,
       confidence: "observed",
       milesPerDay: fitRate(sorted),
       daysSinceReading,
@@ -87,6 +186,7 @@ export function estimateCurrentMiles(
     return {
       miles: newest.miles,
       asOf: newest.recordedAt,
+      lastReadingMiles: newest.miles,
       confidence: "stale",
       milesPerDay: fitRate(sorted),
       daysSinceReading,
@@ -99,6 +199,7 @@ export function estimateCurrentMiles(
     return {
       miles: newest.miles,
       asOf: newest.recordedAt,
+      lastReadingMiles: newest.miles,
       confidence: "stale",
       milesPerDay: null,
       daysSinceReading,
@@ -109,6 +210,7 @@ export function estimateCurrentMiles(
   return {
     miles: projected,
     asOf: newest.recordedAt,
+    lastReadingMiles: newest.miles,
     confidence: "projected",
     milesPerDay: rate,
     daysSinceReading,
@@ -128,4 +230,38 @@ function fitRate(sortedAsc: { miles: number; recordedAt: Date }[]): number | nul
   const rate = (last.miles - first.miles) / days;
   if (rate <= 0) return null; // odometer can't go backwards; bad data
   return Math.min(MAX_MILES_PER_DAY, Math.max(MIN_MILES_PER_DAY, rate));
+}
+
+/** The odometer fields every API vehicle payload carries. */
+export interface OdometerJson {
+  /** The last valid odometer READING (a recorded fact, never projected). */
+  currentMiles: number | null;
+  /** When that reading was taken (ISO-8601), or null with no readings. */
+  odometerReadAt: string | null;
+  /**
+   * The mileage reminder math uses for "today". Same as currentMiles when the
+   * reading is recent or too old to project; higher when projected.
+   */
+  estimatedMiles: number | null;
+  /** True when estimatedMiles was projected forward from an older reading. */
+  mileageIsEstimate: boolean;
+  /**
+   * 'observed' = read in the last 14 days; 'projected' = older, projected at
+   * the usual pace; 'stale' = too old (or no readings) — ask for a new one.
+   */
+  odometerConfidence: OdometerConfidence;
+}
+
+/**
+ * Shape an estimate for the API. One function so the garage list and the
+ * vehicle detail screen can never report different mileage for one car.
+ */
+export function odometerJson(estimate: OdometerEstimate): OdometerJson {
+  return {
+    currentMiles: estimate.lastReadingMiles,
+    odometerReadAt: estimate.asOf?.toISOString() ?? null,
+    estimatedMiles: estimate.miles,
+    mileageIsEstimate: estimate.confidence === "projected",
+    odometerConfidence: estimate.confidence,
+  };
 }
