@@ -1221,6 +1221,39 @@ async function main() {
     } else {
       skip("refused uploads used none of the scan quota", "set SCRATCH_DB");
     }
+
+    // Quota. A free account gets 3 scans a month. The server reserves a scan
+    // BEFORE calling the model, so requests sent together can't all slip
+    // through, and gives the reservation back if the model call fails.
+    const usageRows = () =>
+      database && scanner.userId ? Number(database.prepare("SELECT COUNT(*) AS n FROM OcrUsage WHERE userId = ?").get(scanner.userId).n) : null;
+
+    // A scan that FAILS at the model must not cost a scan. (The stub fails
+    // when the image contains this marker.)
+    const failing = Buffer.concat([fakeJpeg("fail"), Buffer.from("stub-ocr-please-fail")]);
+    expect("a scan the model fails on is 502", await scan({ bytes: failing }), 502, (b) => b.ok === false);
+    if (usageRows() !== null) check("side effect: the failed scan's reservation was released (0 used)", usageRows() === 0, `${usageRows()} rows`);
+
+    // Ten at once: exactly three may succeed.
+    const burst = await Promise.all(Array.from({ length: 10 }, () => scan()));
+    const tally = burst.reduce((counts, reply) => ({ ...counts, [reply.status]: (counts[reply.status] ?? 0) + 1 }), {});
+    check(
+      "10 scans sent at once on a free account: exactly 3 succeed, 7 are 402 quota_exceeded",
+      tally[200] === 3 && tally[402] === 7 && burst.filter((r) => r.status === 402).every((r) => r.body.code === "quota_exceeded" && r.body.limit === 3),
+      JSON.stringify(tally),
+    );
+    check(
+      "the successful scans return fields and a quota within the limit",
+      burst.filter((r) => r.status === 200).every((r) => r.body.ok === true && r.body.fields?.gallons > 0 && r.body.quota.limit === 3 && r.body.quota.used <= 3),
+    );
+    if (usageRows() !== null) check("side effect: exactly 3 scans are recorded", usageRows() === 3, `${usageRows()} rows`);
+    expect(
+      "one more scan is 402 with used 3 of 3",
+      await scan(),
+      402,
+      (b) => b.code === "quota_exceeded" && b.used === 3 && b.limit === 3,
+    );
+    expect("a failing scan when the quota is already used up is 402, not 502 (nothing is sent to the model)", await scan({ bytes: failing }), 402);
   }
 
   console.log("\n# archive");

@@ -3,7 +3,7 @@ import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { pumpOcr } from "@/lib/ocr";
 import { checkImageUpload, readUploadForm, UploadError, uploadErrorResponse } from "@/lib/photos";
-import { isPlausibleFillup, ocrUsage, recordOcrScan } from "@/lib/ocr-quota";
+import { isPlausibleFillup, ocrUsage, releaseOcrScan, reserveOcrScan } from "@/lib/ocr-quota";
 import { rateLimit } from "@/lib/rate-limit";
 import { getRequestContext } from "@/lib/request-context";
 
@@ -92,22 +92,34 @@ export async function POST(req: Request): Promise<Response> {
     : file.type === "image/webp" ? "image/webp"
     : "image/jpeg";
 
-  const base64 = Buffer.from(await file.arrayBuffer()).toString("base64");
+  // RESERVE one scan now, before the slow (and paid) model call. The check at
+  // the top of this handler is only a cheap early exit; THIS is the one that
+  // counts, because it counts and records in a single transaction. Without
+  // it, several requests sent at the same moment all saw "quota not used up"
+  // and were all scanned (see reserveOcrScan).
+  const reservation = await reserveOcrScan(auth.userId);
+  if (!reservation.ok) {
+    return Response.json(
+      { ok: false, code: "quota_exceeded", used: reservation.used, limit: reservation.limit,
+        message: "You've used all your scans for this month." },
+      { status: 402 },
+    );
+  }
 
   let ocr;
   try {
+    const base64 = Buffer.from(await file.arrayBuffer()).toString("base64");
     ocr = await pumpOcr(base64, mediaType);
   } catch (err) {
     console.error("[ocr/fuel] extraction failed:", err);
-    // A model/API failure must NOT consume the user's quota.
+    // A model/API failure must NOT consume the user's quota: give the
+    // reservation back.
+    await releaseOcrScan(reservation.reservationId);
     return Response.json(
       { ok: false, message: "Couldn't read that photo. Enter the fill-up manually." },
       { status: 502 },
     );
   }
-
-  // Successful call → consume one scan.
-  await recordOcrScan(auth.userId);
 
   // Derive the missing money field the same way the client and the fuel-create
   // endpoint do, then check internal consistency.
