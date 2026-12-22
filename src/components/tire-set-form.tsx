@@ -6,6 +6,7 @@ import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LocalDateField } from "@/components/local-date-field";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { FormAction } from "@/lib/form-state";
@@ -42,12 +43,6 @@ interface TireSetFormProps {
   submitLabel: string;
 }
 
-function dateInputValue(d: Date | null | undefined): string {
-  if (!d) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
 export function TireSetForm({
   action,
   defaults,
@@ -55,12 +50,6 @@ export function TireSetForm({
   activeSetLabel,
   submitLabel,
 }: TireSetFormProps) {
-  const seededInstalledAt = defaults?.installedAt
-    ? dateInputValue(defaults.installedAt)
-    : "";
-
-  // The replace toggle defaults to ON when there's an active set to
-  // close out — that's the typical install path.
   const [closePrev, setClosePrev] = useState<boolean>(
     showReplaceToggle && activeSetLabel != null
   );
@@ -125,11 +114,11 @@ export function TireSetForm({
 
       <Section title="Install">
         <Field label="Installed on" required>
-          <Input
-            type="date"
+          <LocalDateField
             name="installedAt"
+            kind="date"
             required
-            defaultValue={seededInstalledAt}
+            defaultValue={defaults?.installedAt}
           />
         </Field>
         <Field
@@ -222,7 +211,7 @@ export function TireSetRemovalForm({
   return (
     <ActionForm action={action} className="space-y-4">
       <Field label="Removed on" required>
-        <Input type="date" name="removedAt" required />
+        <LocalDateField name="removedAt" kind="date" required />
       </Field>
       <Field
         label="Mileage at removal"

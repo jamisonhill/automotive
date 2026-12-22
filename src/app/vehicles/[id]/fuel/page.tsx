@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/page-header";
 import { Sparkline } from "@/components/sparkline";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
+import { LocalDateText } from "@/components/local-date-field";
 import { computeTrips, fuelSummary, sortFuelRows } from "@/lib/fuel-core";
 
 /*
@@ -94,7 +95,11 @@ export default async function FuelPage({
           label="Last MPG"
           value={fmtMpg(stats.lastMpg)}
           subtitle={
-            stats.lastFilledAt ? formatDate(stats.lastFilledAt) : "—"
+            stats.lastFilledAt ? (
+              <LocalDateText date={stats.lastFilledAt} />
+            ) : (
+              "—"
+            )
           }
         />
         <StatCard
@@ -168,7 +173,7 @@ export default async function FuelPage({
                             : "—"}
                     </p>
                     <p className="text-xs text-fg-muted">
-                      {formatDate(e.filledAt)}
+                      <LocalDateText date={e.filledAt} />
                     </p>
                   </div>
                   <p className="text-xs text-fg-secondary">
@@ -229,13 +234,5 @@ function fmtNum(n: number, digits = 0): string {
   return n.toLocaleString(undefined, {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
-  });
-}
-
-function formatDate(d: Date): string {
-  return d.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: d.getFullYear() === new Date().getFullYear() ? undefined : "2-digit",
   });
 }

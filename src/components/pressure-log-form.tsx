@@ -6,10 +6,12 @@ import { ActionForm, FieldError } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LocalDateField } from "@/components/local-date-field";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { FormAction } from "@/lib/form-state";
+import { toLocalDateTimeInput } from "@/lib/local-datetime";
 
 /*
  * Per-corner tire pressure log form — client component because:
@@ -69,15 +71,6 @@ interface PressureLogFormProps {
   submitLabel: string;
 }
 
-// Format a Date for <input type="datetime-local"> (yyyy-mm-ddThh:mm, local).
-function dateTimeInputValue(d: Date | null | undefined): string {
-  if (!d) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
-    d.getDate()
-  )}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 // Format a numeric default for an <input>; blank string if null/undefined.
 function num(v: number | null | undefined): string {
   return v == null ? "" : String(v);
@@ -92,11 +85,8 @@ export function PressureLogForm({
   // Hydration-safe: never call new Date() at render. New entries start
   // blank and let the user tap "Now" (computed post-mount). Edits render
   // the persisted value.
-  const seededRecordedAt = defaults?.recordedAt
-    ? dateTimeInputValue(defaults.recordedAt)
-    : "";
 
-  const [recordedAt, setRecordedAt] = useState<string>(seededRecordedAt);
+  const [recordedAt, setRecordedAt] = useState<string>("");
 
   // Default the picker to the active set when there are no defaults.
   // On edit, defaults?.tireSetId is the persisted link.
@@ -116,7 +106,7 @@ export function PressureLogForm({
   const [showAfter, setShowAfter] = useState<boolean>(hasAnyAfter);
 
   function stampNow() {
-    setRecordedAt(dateTimeInputValue(new Date()));
+    setRecordedAt(toLocalDateTimeInput(new Date()));
   }
 
   return (
@@ -124,13 +114,17 @@ export function PressureLogForm({
       <Section title="When">
         <Field label="Date" required>
           <div className="flex gap-2">
-            <Input
-              type="datetime-local"
+            {/* Submits a UTC instant through a hidden field; the visible
+                value is filled in by the browser in the person's time zone
+                (see local-date-field.tsx). */}
+            <LocalDateField
               name="recordedAt"
+              kind="datetime"
               required
-              value={recordedAt}
-              onChange={(e) => setRecordedAt(e.target.value)}
               className="flex-1"
+              defaultValue={defaults?.recordedAt}
+              value={recordedAt}
+              onValueChange={setRecordedAt}
             />
             <Button type="button" variant="ghost" size="sm" onClick={stampNow}>
               Now
