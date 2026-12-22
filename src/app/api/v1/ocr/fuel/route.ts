@@ -2,6 +2,7 @@ import { deriveFuelAmounts } from "@/lib/fuel-math";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { pumpOcr } from "@/lib/ocr";
+import { checkImageUpload, readUploadForm, UploadError, uploadErrorResponse } from "@/lib/photos";
 import { isPlausibleFillup, ocrUsage, recordOcrScan } from "@/lib/ocr-quota";
 import { rateLimit } from "@/lib/rate-limit";
 import { getRequestContext } from "@/lib/request-context";
@@ -15,7 +16,17 @@ import { getRequestContext } from "@/lib/request-context";
  * ways: session auth, a monthly per-user quota (free 3 / Pro 200), and an IP
  * rate limit. The arithmetic plausibility check flags fields for the user to
  * confirm when total ≠ gallons × price.
+ *
+ * Upload errors (JSON, { ok: false, code, message }):
+ *   400 invalid_upload    not multipart/form-data, unreadable, or no file
+ *   400 unsupported_type  not JPEG / PNG / WebP (the types the model reads)
+ *   413 file_too_large    over 10 MB
  */
+
+// The image types the vision model accepts. (HEIC is fine for stored photos
+// but the model can't read it; the iPhone app converts to JPEG before sending.)
+const SCAN_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp"]);
+
 export async function POST(req: Request): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
@@ -58,13 +69,24 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const form = await req.formData();
-  const file = form.get("file");
-  if (!(file instanceof File) || file.size === 0) {
-    return Response.json({ ok: false, message: "A photo is required." }, { status: 400 });
+  // Read the form with a size cap, then check the file's type and size —
+  // all BEFORE the photo is copied into memory as base64 below. A bad upload
+  // is the client's mistake and gets a clear 400/413, not a 500.
+  let file: File;
+  try {
+    const form = await readUploadForm(req);
+    const entry = form.get("file");
+    if (!(entry instanceof File) || entry.size === 0) {
+      return Response.json({ ok: false, code: "invalid_upload", message: "A photo is required." }, { status: 400 });
+    }
+    checkImageUpload(entry, SCAN_TYPES);
+    file = entry;
+  } catch (err) {
+    if (err instanceof UploadError) return uploadErrorResponse(err);
+    throw err;
   }
 
-  // Only the media types the vision model accepts.
+  // checkImageUpload has already limited this to the three types below.
   const mediaType =
     file.type === "image/png" ? "image/png"
     : file.type === "image/webp" ? "image/webp"

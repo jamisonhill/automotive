@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { prisma } from "@/lib/db";
-import { savePhotoUpload } from "@/lib/photos";
+import { checkImageUpload, savePhotoUpload } from "@/lib/photos";
 import { storage } from "@/lib/storage";
 
 /**
@@ -96,6 +96,11 @@ export async function createPhoto(params: {
     });
     if (existing) return { id: existing.id, deduped: true };
   }
+
+  // Type and size are checked BEFORE the file is copied into memory below.
+  // Throws UploadError (400 / 413), which the route turns into a JSON reply;
+  // it used to surface as a 500 after the whole file had been read.
+  checkImageUpload(params.file);
 
   const bytes = Buffer.from(await params.file.arrayBuffer());
   const sha256 = createHash("sha256").update(bytes).digest("hex");

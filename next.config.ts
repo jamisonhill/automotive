@@ -15,6 +15,16 @@ const nextConfig: NextConfig = {
     serverActions: {
       bodySizeLimit: "10mb",
     },
+    // Every request passes through src/proxy.ts, and Next keeps at most this
+    // much of a request body for whatever runs after the proxy. Its default
+    // is 10 MB, and anything longer is silently CUT OFF, not refused — so a
+    // photo a hair over the limit reached the upload routes as a broken form
+    // ("couldn't be read") instead of a clear "too large". The upload routes
+    // enforce the real limits themselves (10 MB per photo, 11 MB per request,
+    // see lib/photos.ts) and answer 413; this just has to sit above them so
+    // they are the ones that decide. It is still a hard ceiling on how much
+    // of any request body the server will hold.
+    proxyClientMaxBodySize: "12mb",
   },
 };
 

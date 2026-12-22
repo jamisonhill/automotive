@@ -1113,6 +1113,116 @@ async function main() {
     expectNoAccess("deleting it a second time is 404", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }));
   }
 
+  // ---------------------------------------------------------------------
+  // Upload limits: wrong type / too large / not a form must be refused with
+  // a clear 400 or 413 in the usual JSON shape — never a 500 — and without
+  // the server swallowing the whole body first.
+  // ---------------------------------------------------------------------
+  console.log("\n# uploads (type and size limits)");
+  const MB = 1024 * 1024;
+  /** A hand-built multipart body, sent as a stream so there is NO Content-Length header. */
+  const streamedUpload = async (path, token, megabytes) => {
+    const boundary = `----check${Date.now()}`;
+    const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.jpg"\r\nContent-Type: image/jpeg\r\n\r\n`);
+    const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+    let sent = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (sent === 0) controller.enqueue(head);
+        if (sent < megabytes) {
+          controller.enqueue(Buffer.alloc(MB, 0x41));
+          sent += 1;
+        } else {
+          controller.enqueue(tail);
+          controller.close();
+        }
+      },
+    });
+    try {
+      const response = await fetch(`${API}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "cf-connecting-ip": RUN_IP, "Content-Type": `multipart/form-data; boundary=${boundary}` },
+        body,
+        duplex: "half",
+      });
+      return { status: response.status, body: await response.json().catch(() => null) };
+    } catch (error) {
+      // The server may hang up as soon as it has seen too much; that is a refusal too.
+      return { status: 0, body: null, error: String(error?.cause?.code ?? error) };
+    }
+  };
+  const uploadError = (status, code) => (b) => b.ok === false && b.code === code && typeof b.message === "string" && b.message.length > 0;
+  {
+    const photosPath = `${base}/photos`;
+    const photoCount = async () => (await call("GET", photosPath, { token: owner.token })).body.photos.length;
+    const before = await photoCount();
+    expect(
+      "POST /photos with a non-image file is 400 unsupported_type",
+      await upload(photosPath, { token: owner.token, bytes: Buffer.from("just some text"), type: "text/plain", filename: "notes.txt" }),
+      400,
+      uploadError(400, "unsupported_type"),
+    );
+    expect(
+      "POST /photos with a file just over 10 MB is 413 file_too_large",
+      await upload(photosPath, { token: owner.token, bytes: Buffer.alloc(10 * MB + 1, 0x41) }),
+      413,
+      uploadError(413, "file_too_large"),
+    );
+    expect(
+      "POST /photos with a 13 MB request is 413 (refused from Content-Length)",
+      await upload(photosPath, { token: owner.token, bytes: Buffer.alloc(13 * MB, 0x41) }),
+      413,
+      uploadError(413, "file_too_large"),
+    );
+    const streamed = await streamedUpload(photosPath, owner.token, 13);
+    check(
+      "POST /photos streaming 13 MB with no Content-Length is cut off (413)",
+      streamed.status === 413 && streamed.body?.code === "file_too_large",
+      JSON.stringify(streamed),
+    );
+    expect("POST /photos with no file is 400", await upload(photosPath, { token: owner.token, fields: { kind: "vehicle" } }), 400, uploadError(400, "invalid_upload"));
+    expect("POST /photos with a JSON body instead of a form is 400", await call("POST", photosPath, { token: owner.token, body: { file: "nope" } }), 400, uploadError(400, "invalid_upload"));
+    expect("POST /photos with a broken multipart body is 400", await fetch(`${API}${photosPath}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${owner.token}`, "cf-connecting-ip": RUN_IP, "Content-Type": "multipart/form-data; boundary=xyz" },
+      body: "this is not multipart at all",
+    }).then(async (response) => ({ status: response.status, body: await response.json().catch(() => null) })), 400, (b) => b?.ok === false);
+    check("side effect: none of the refused uploads created a photo", (await photoCount()) === before);
+    expect("a normal upload still works after all that", await upload(photosPath, { token: owner.token, bytes: fakeJpeg("ok"), fields: { kind: "vehicle" } }), 200, (b) => b.ok === true);
+  }
+
+  // ---------------------------------------------------------------------
+  // Pump-photo scan (POST /ocr/fuel). Needs the server started with
+  // OCR_TRANSPORT=stub (the dev-server script does this) so no photo leaves
+  // this machine and no API key is needed.
+  // ---------------------------------------------------------------------
+  console.log("\n# scan (POST /ocr/fuel)");
+  {
+    const SCAN = "/api/v1/ocr/fuel";
+    const scanner = await signUp("scanner"); // a fresh free account: 3 scans a month, none used
+    const scan = (options = {}) => upload(SCAN, { token: scanner.token, bytes: fakeJpeg("pump"), filename: "scan.jpg", ...options });
+
+    expect401("POST /ocr/fuel without a token is 401", await upload(SCAN, { bytes: fakeJpeg("pump") }));
+    expect("POST /ocr/fuel before AI consent is 403 ai_consent_required", await scan(), 403, (b) => b.code === "ai_consent_required");
+    expect("grant AI consent", await call("POST", "/api/v1/consent/ai", { token: scanner.token, body: { granted: true } }), 200);
+
+    // Bad uploads: clear 400 / 413, never 500, and they must not use up a scan.
+    expect("scan with a non-image file is 400 unsupported_type", await scan({ bytes: Buffer.from("hello"), type: "text/plain", filename: "a.txt" }), 400, uploadError(400, "unsupported_type"));
+    expect("scan with a HEIC photo is 400 unsupported_type (the model can't read HEIC)", await scan({ type: "image/heic", filename: "a.heic" }), 400, uploadError(400, "unsupported_type"));
+    expect("scan with a file just over 10 MB is 413 file_too_large", await scan({ bytes: Buffer.alloc(10 * MB + 1, 0x41) }), 413, uploadError(413, "file_too_large"));
+    expect("scan with a 13 MB request is 413 file_too_large", await scan({ bytes: Buffer.alloc(13 * MB, 0x41) }), 413, uploadError(413, "file_too_large"));
+    const streamedScan = await streamedUpload(SCAN, scanner.token, 13);
+    check("scan streaming 13 MB with no Content-Length is cut off (413)", streamedScan.status === 413, JSON.stringify(streamedScan));
+    expect("scan with no file is 400", await scan({ bytes: null, fields: { note: "no file here" } }), 400, uploadError(400, "invalid_upload"));
+    expect("scan with a JSON body instead of a form is 400", await call("POST", SCAN, { token: scanner.token, body: {} }), 400, uploadError(400, "invalid_upload"));
+    if (database && scanner.userId) {
+      const usage = database.prepare("SELECT COUNT(*) AS n FROM OcrUsage WHERE userId = ?").get(scanner.userId);
+      check("side effect: refused uploads used none of the scan quota", Number(usage.n) === 0, `${usage.n} rows`);
+    } else {
+      skip("refused uploads used none of the scan quota", "set SCRATCH_DB");
+    }
+  }
+
   console.log("\n# archive");
   expect401("DELETE /vehicles/:id without a token is 401", await call("DELETE", base));
   expectNoAccess("DELETE /vehicles/:id as a user with no access is 404", await call("DELETE", base, { token: stranger.token }));
