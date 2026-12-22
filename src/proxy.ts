@@ -47,6 +47,11 @@ const PUBLIC_PATHS = new Set([
   // Cron-triggered sweep — authenticated by a shared secret in the handler,
   // not a session, so it must bypass the session gate here.
   "/api/internal/notifications/sweep",
+  // App Store Server Notifications: Apple's servers POST here when a purchase
+  // renews, is refunded, expires… They have no session. The handler trusts
+  // nothing in the request until the signature inside it verifies against
+  // Apple's root certificate. Listed as one exact path, like the others.
+  "/api/webhooks/app-store",
   // Render health check — public, no session, must never 307.
   "/api/health",
 ]);
