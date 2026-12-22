@@ -1,5 +1,16 @@
 import { z } from "zod";
 
+import {
+  eventDate,
+  fuelCostRule,
+  gallonsRule,
+  LIMITS,
+  octaneRule,
+  odometerRule,
+  pricePerGallonRule,
+  serviceCostRule,
+} from "./field-rules";
+
 /*
  * Zod schemas for the JSON bodies of the mobile API (/api/v1/*).
  *
@@ -13,9 +24,12 @@ import { z } from "zod";
  *     Both mean "no value" here (see `nullable` below).
  *
  * The rules (required fields, minimums, "custom needs a label", "a reminder
- * needs an interval") are the same ones the web forms enforce. On top of those
- * the API adds upper bounds, matching the existing fuel/vehicle routes, so a
- * garbage value can't overflow a 32-bit database integer and turn into a 500.
+ * needs an interval") are the same ones the web forms enforce, and the LIMITS
+ * (largest odometer, gallons, cost, octane range, "not in the future") come
+ * from ./field-rules, which the web form schemas use too.
+ *
+ * `confirmOdometer` on the fuel, service and odometer bodies is the override
+ * for the odometer sanity check — see src/lib/odometer-check.ts.
  */
 
 // -----------------------------------------------------------------------------
@@ -23,9 +37,7 @@ import { z } from "zod";
 // -----------------------------------------------------------------------------
 
 /** Largest odometer / mileage value we accept (same cap as POST /vehicles). */
-const MAX_MILES = 5_000_000;
-/** Largest dollar amount on a single service entry. */
-const MAX_SERVICE_COST = 1_000_000;
+const MAX_MILES = LIMITS.maxOdometer;
 
 /**
  * Make a field optional AND treat an explicit JSON null as "not sent".
@@ -60,8 +72,14 @@ function optionalText(maxLength: number) {
   );
 }
 
-const miles = z.number().int().min(0).max(MAX_MILES);
-const serviceCost = z.number().min(0).max(MAX_SERVICE_COST);
+const miles = odometerRule(z.number());
+const serviceCost = serviceCostRule(z.number());
+
+/**
+ * `"confirmOdometer": true` = "I know this odometer reading looks wrong
+ * (lower than the last one, or a huge jump) — save it anyway."
+ */
+const confirmOdometer = flag(false);
 
 // -----------------------------------------------------------------------------
 // Service entry — POST and PATCH share one body
@@ -71,8 +89,9 @@ export const serviceBodySchema = z
     serviceType: z.string().trim().min(1, "Service type is required").max(60),
     // Required when serviceType === "custom" — checked in superRefine below.
     customLabel: optionalText(120),
-    performedAt: isoDate,
+    performedAt: eventDate,
     odometer: miles,
+    confirmOdometer,
     totalCost: nullable(serviceCost),
     partsCost: nullable(serviceCost),
     laborCost: nullable(serviceCost),
@@ -95,19 +114,30 @@ export const serviceBodySchema = z
 export type ServiceBody = z.infer<typeof serviceBodySchema>;
 
 // -----------------------------------------------------------------------------
-// Fuel entry — PATCH body. (POST keeps its own schema in the fuel route; it
-// also carries octane + clientId, which the edit body does not.)
+// Fuel entry — POST and PATCH bodies. Same fields and rules; POST adds the
+// two things only a new entry has: `octane` (the phone's edit screen doesn't
+// show it, so PATCH leaves the stored value alone) and `clientId` (the
+// phone's own id for the entry, used to make retries safe).
 // -----------------------------------------------------------------------------
-export const fuelUpdateBodySchema = z.object({
-  filledAt: isoDate,
+const fuelFields = {
+  filledAt: eventDate,
   odometer: miles,
-  gallons: z.number().positive().max(500),
-  pricePerGallon: nullable(z.number().positive().max(100)),
-  totalCost: nullable(z.number().positive().max(10_000)),
+  gallons: gallonsRule(z.number()),
+  pricePerGallon: nullable(pricePerGallonRule(z.number())),
+  totalCost: nullable(fuelCostRule(z.number())),
   station: optionalText(120),
   partialFill: flag(false),
   missedFill: flag(false),
   notes: optionalText(1000),
+  confirmOdometer,
+};
+
+export const fuelUpdateBodySchema = z.object(fuelFields);
+
+export const fuelCreateBodySchema = z.object({
+  ...fuelFields,
+  octane: nullable(octaneRule(z.number())),
+  clientId: nullable(z.string().min(1).max(200)),
 });
 
 export type FuelUpdateBody = z.infer<typeof fuelUpdateBodySchema>;
@@ -151,7 +181,8 @@ export const reminderCompleteBodySchema = z.object({
 // -----------------------------------------------------------------------------
 export const odometerBodySchema = z.object({
   miles,
-  recordedAt: nullable(isoDate),
+  recordedAt: nullable(eventDate),
+  confirmOdometer,
 });
 
 // -----------------------------------------------------------------------------
