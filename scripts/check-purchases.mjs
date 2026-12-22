@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Checks for App Store purchases (src/lib/app-store, /api/v1/purchases/sync).
+// Checks for App Store purchases (src/lib/app-store, /api/v1/purchases/sync)
+// and App Store Server Notifications (/api/webhooks/app-store).
 //
 // Part 1 needs nothing running. It builds a pretend Apple: a root certificate,
 // an intermediate and a leaf (with openssl), signs receipts with them, and
@@ -9,7 +10,16 @@
 //
 // Part 2 runs only when BASE_URL is set, against a dev server started with
 // APP_STORE_ALLOW_XCODE=1 (apps/ios/Scripts/dev-server.sh does this). It
-// creates throwaway accounts and exercises the endpoint and the plan rules.
+// creates throwaway accounts and exercises the endpoints and the plan rules.
+//
+// About the notification checks in Part 2: a dev server trusts only the REAL
+// Apple root, and nobody but Apple can sign for that. So, exactly like the
+// receipts above, the notifications that are meant to be ACCEPTED say
+// environment "Xcode" (the unverifiable local-test kind a dev server lets
+// through), and the ones meant to be REFUSED are signed with the pretend chain
+// and say "Sandbox". That the signature check itself works on notifications —
+// tampering, wrong chain, expired certificates — is proven in Part 1, where
+// the verifier is told to trust the pretend root.
 //
 //   node scripts/check-purchases.mjs
 //   BASE_URL=http://localhost:3999 node scripts/check-purchases.mjs
@@ -24,7 +34,12 @@ import { CompactSign } from "jose";
 
 // Node runs TypeScript files directly (it strips the types).
 import { APPLE_ROOT_CA_G3_PEM } from "../src/lib/app-store/apple-root.ts";
-import { environmentMayGrantPro, StoreVerificationError, verifySignedTransaction } from "../src/lib/app-store/jws.ts";
+import {
+  environmentMayGrantPro,
+  StoreVerificationError,
+  verifySignedNotification,
+  verifySignedTransaction,
+} from "../src/lib/app-store/jws.ts";
 
 const BUNDLE = "com.obedworks.domelight";
 const MONTHLY = "com.obedworks.domelight.pro.monthly";
@@ -204,6 +219,112 @@ console.log("\nEnvironment rule");
 }
 
 // ---------------------------------------------------------------------------
+// Server notifications: the same checks, on the envelope
+// ---------------------------------------------------------------------------
+/**
+ * Build what Apple POSTs to our webhook: a signed notification whose
+ * `data.signedTransactionInfo` is itself a signed transaction.
+ *
+ *   type         notificationType ("DID_RENEW", "REFUND"…)
+ *   transaction  fields for the transaction inside (see payload()); pass null
+ *                for a notification with no transaction (TEST)
+ *   subtype, uuid, signedDate, bundleId, environment: the envelope's fields.
+ *                `environment` defaults to the transaction's.
+ *   signing      { signer, chain } for the envelope; `innerSigning` for the
+ *                transaction (defaults to the same).
+ * Returns { signedPayload, uuid, body } — `body` is the envelope before signing.
+ */
+async function buildNotification(type, transaction = {}, {
+  subtype, uuid = randomUUID(), signedDate = Date.now(), bundleId = BUNDLE, environment,
+  signing = {}, innerSigning = signing, omitData = false,
+} = {}) {
+  const inner = transaction === null ? null : payload(transaction);
+  const body = {
+    notificationType: type,
+    ...(subtype ? { subtype } : {}),
+    notificationUUID: uuid,
+    version: "2.0",
+    signedDate,
+    ...(omitData ? {} : {
+      data: {
+        bundleId,
+        environment: environment ?? inner?.environment ?? "Sandbox",
+        ...(inner ? { signedTransactionInfo: await sign(inner, innerSigning) } : {}),
+      },
+    }),
+  };
+  return { signedPayload: await sign(body, signing), uuid, body };
+}
+
+/** The reason a notification is refused, or null if it's accepted. */
+async function notificationRefusal(jws, options = {}) {
+  try {
+    await verifySignedNotification(jws, { trustedRootPem: root.pem, bundleId: BUNDLE, ...options });
+    return null;
+  } catch (err) {
+    if (err instanceof StoreVerificationError) return err.message;
+    throw err;
+  }
+}
+
+console.log("\nNotification verifier");
+{
+  const trust = { trustedRootPem: root.pem, bundleId: BUNDLE };
+  const original = randomUUID();
+  const good = await buildNotification("DID_RENEW", { originalTransactionId: original }, { subtype: "BILLING_RECOVERY" });
+  const decoded = await verifySignedNotification(good.signedPayload, trust);
+  check("a properly signed notification is accepted",
+    decoded.notificationType === "DID_RENEW" && decoded.subtype === "BILLING_RECOVERY" && decoded.notificationUUID === good.uuid);
+  check("…with its bundle ID, environment and signing date",
+    decoded.bundleId === BUNDLE && decoded.environment === "Sandbox" && decoded.signedDate.getTime() === good.body.signedDate);
+  const innerTransaction = await verifySignedTransaction(decoded.signedTransactionInfo, trust);
+  check("the transaction inside verifies on its own", innerTransaction.originalTransactionId === original);
+
+  check("refused when the chain doesn't lead to the trusted root (the real Apple root)",
+    (await notificationRefusal(good.signedPayload, { trustedRootPem: APPLE_ROOT_CA_G3_PEM })) === "The certificate chain doesn't lead to Apple.");
+
+  // Tampering: swap the type for another without re-signing.
+  const [header, , signature] = good.signedPayload.split(".");
+  const altered = Buffer.from(JSON.stringify({ ...good.body, notificationType: "REFUND_REVERSED" })).toString("base64url");
+  check("refused when the notification was altered",
+    (await notificationRefusal(`${header}.${altered}.${signature}`)) === "The signature doesn't match.");
+  check("refused when signed by a key that isn't the leaf's",
+    (await notificationRefusal((await buildNotification("DID_RENEW", {}, { signing: { signer: plainLeaf }, innerSigning: {} })).signedPayload))
+      === "The signature doesn't match.");
+  check("refused when the root in the notification is a different one",
+    (await notificationRefusal((await buildNotification("DID_RENEW", {}, { signing: { chain: [leaf, intermediate, otherRoot] }, innerSigning: {} })).signedPayload))
+      === "The certificate chain doesn't lead to Apple.");
+  check("refused when the leaf isn't a receipt-signing certificate",
+    (await notificationRefusal((await buildNotification("DID_RENEW", {}, { signing: { signer: plainLeaf, chain: [plainLeaf, intermediate, root] }, innerSigning: {} })).signedPayload))
+      === "The certificates aren't App Store receipt certificates.");
+  check("refused once the certificates have expired",
+    (await notificationRefusal(good.signedPayload, { now: new Date(Date.now() + 400 * DAY) })) === "A certificate in the chain is out of date.");
+  check("refused for another app's bundle ID",
+    (await notificationRefusal((await buildNotification("DID_RENEW", {}, { bundleId: "com.example.other" })).signedPayload))
+      === "This notification is for a different app.");
+  check("refused when it has no type",
+    (await notificationRefusal((await buildNotification(undefined)).signedPayload)) !== null);
+  check("refused for plain garbage", (await notificationRefusal("not-a-notification")) === "Not a signed notification.");
+  check("a verified notification may not claim to be from Xcode",
+    (await notificationRefusal((await buildNotification("DID_RENEW", {}, { environment: "Xcode" })).signedPayload)) === "Unexpected environment.");
+
+  const test = await verifySignedNotification((await buildNotification("TEST", null)).signedPayload, trust);
+  check("a TEST notification (no transaction inside) is accepted", test.notificationType === "TEST" && test.signedTransactionInfo === null);
+  const summary = await verifySignedNotification((await buildNotification("RENEWAL_EXTENSION", null, { subtype: "SUMMARY", omitData: true })).signedPayload, trust);
+  check("a notification with no data object is read, with no bundle ID to act on", summary.bundleId === null);
+
+  // The unverifiable local-test kind: only when the server opts in, only if it says Xcode.
+  const selfSigned = { signer: otherRoot, chain: [otherRoot] };
+  const xcode = await buildNotification("DID_RENEW", { environment: "Xcode" }, { signing: selfSigned });
+  check("an Xcode test notification is refused by default", (await notificationRefusal(xcode.signedPayload)) !== null);
+  check("an Xcode test notification is accepted when allowed",
+    (await notificationRefusal(xcode.signedPayload, { allowXcodeEnvironment: true })) === null);
+  const forgedSandbox = await buildNotification("DID_RENEW", { environment: "Sandbox" }, { signing: selfSigned });
+  check("allowing Xcode notifications doesn't let an unverifiable Sandbox one through",
+    (await notificationRefusal(forgedSandbox.signedPayload, { allowXcodeEnvironment: true })) !== null);
+}
+
+// ---------------------------------------------------------------------------
 // The endpoint and the plan rules (needs a dev server)
 // ---------------------------------------------------------------------------
 const BASE_URL = process.env.BASE_URL;
@@ -217,11 +338,11 @@ if (!BASE_URL) {
   // that is not behind Cloudflare believes this header — i.e. local dev.
   const runIp = `10.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
 
-  async function call(method, path, { token, body } = {}) {
+  async function call(method, path, { token, body, ip = runIp } = {}) {
     const response = await fetch(`${BASE_URL}${path}`, {
       method,
       headers: {
-        "cf-connecting-ip": runIp,
+        "cf-connecting-ip": ip,
         ...(body ? { "content-type": "application/json" } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
@@ -230,12 +351,14 @@ if (!BASE_URL) {
     return { status: response.status, data: await response.json().catch(() => ({})) };
   }
 
-  async function newAccount() {
+  async function newAccountFrom(ip) {
     const email = `purchase-check-${randomUUID()}@example.com`;
-    const result = await call("POST", "/api/v1/auth/signup", { body: { email, password: "check-purchases-pass-1" } });
+    const result = await call("POST", "/api/v1/auth/signup", { ip, body: { email, password: "check-purchases-pass-1" } });
     if (!result.data.accessToken) throw new Error(`Couldn't create a test account: ${result.status} ${JSON.stringify(result.data)}`);
     return result.data.accessToken;
   }
+
+  const newAccount = () => newAccountFrom(runIp);
 
   // A local-test receipt, as Xcode's StoreKit testing produces (unverifiable).
   const xcodeReceipt = (overrides) => sign(payload({ environment: "Xcode", ...overrides }), { signer: otherRoot, chain: [otherRoot] });
@@ -355,6 +478,199 @@ if (!BASE_URL) {
 
   check("too many receipts in one request is refused",
     (await sync(alice, Array.from({ length: 26 }, () => "x".repeat(30)))).status === 400);
+
+  // -------------------------------------------------------------------------
+  // App Store Server Notifications: POST /api/webhooks/app-store
+  // -------------------------------------------------------------------------
+  console.log("\nNotifications endpoint");
+  {
+    const selfSigned = { signer: otherRoot, chain: [otherRoot] };
+    /** An acceptable (Xcode-environment) notification; see the note at the top. */
+    const xcodeNotification = (type, transaction, extra = {}) =>
+      buildNotification(type, transaction === null ? null : { environment: "Xcode", ...transaction },
+        { environment: "Xcode", signing: selfSigned, ...extra });
+    /** POST it the way Apple does: no sign-in, just the signed payload. */
+    const notify = (signedPayload, ip = runIp) => fetch(`${BASE_URL}/api/webhooks/app-store`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+      body: JSON.stringify({ signedPayload }),
+    }).then(async (response) => ({ status: response.status, data: await response.json().catch(() => ({})) }));
+    const deliver = async (type, transaction, extra) => notify((await xcodeNotification(type, transaction, extra)).signedPayload);
+    const expiry = async (token) => new Date((await me(token)).planExpiresAt).getTime();
+    // This part signs up eight more accounts; the signup limit is ten an hour
+    // per address, so they come from a second pretend address.
+    const signupIp = `10.201.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
+    const newAccount = () => newAccountFrom(signupIp);
+
+    // --- Renewal for someone who isn't opening the app -----------------------
+    const frank = await newAccount();
+    const subscription = randomUUID();
+    const firstStart = Date.now() - 29 * DAY;
+    const firstEnd = Date.now() + 1 * DAY;
+    await sync(frank, [await xcodeReceipt({ originalTransactionId: subscription, purchaseDate: firstStart, expiresDate: firstEnd })]);
+    check("(setup) the app synced a subscription once", (await expiry(frank)) === firstEnd);
+
+    const renewalEnd = firstEnd + 30 * DAY;
+    const renewal = await xcodeNotification("DID_RENEW", { originalTransactionId: subscription, purchaseDate: firstEnd, expiresDate: renewalEnd });
+    const renewed = await notify(renewal.signedPayload);
+    check("DID_RENEW is accepted with no sign-in", renewed.status === 200 && renewed.data.ok === true && renewed.data.result === "processed", JSON.stringify(renewed));
+    check("…and extends planExpiresAt without the app syncing", (await expiry(frank)) === renewalEnd);
+
+    // --- The same notification again; and an older one arriving late ---------
+    const repeated = await notify(renewal.signedPayload);
+    check("the same notification again answers 200 as a duplicate", repeated.status === 200 && repeated.data.result === "duplicate", JSON.stringify(repeated));
+    check("…and changes nothing", (await expiry(frank)) === renewalEnd && (await me(frank)).plan === "pro");
+    const late = await deliver("SUBSCRIBED", { originalTransactionId: subscription, purchaseDate: firstStart, expiresDate: firstEnd }, { subtype: "INITIAL_BUY" });
+    check("an older notification arriving after a newer one doesn't move the date back", late.status === 200 && (await expiry(frank)) === renewalEnd);
+
+    // --- Types that change nothing -------------------------------------------
+    const status = await deliver("DID_CHANGE_RENEWAL_STATUS",
+      { originalTransactionId: subscription, purchaseDate: firstEnd + 1000, expiresDate: Date.now() - DAY }, { subtype: "AUTO_RENEW_DISABLED" });
+    check("DID_CHANGE_RENEWAL_STATUS answers 200 and changes no plan", status.status === 200 && status.data.result === "ignored" && (await expiry(frank)) === renewalEnd);
+    const testNotification = await deliver("TEST", null);
+    check("TEST answers 200", testNotification.status === 200 && testNotification.data.ok === true && testNotification.data.result === "ignored", JSON.stringify(testNotification));
+    const future = await deliver("SOMETHING_APPLE_ADDS_LATER", { originalTransactionId: subscription, purchaseDate: firstEnd + 1000, revocationDate: Date.now() });
+    check("an unknown future type answers 200 and changes nothing", future.status === 200 && future.data.result === "ignored" && (await me(frank)).plan === "pro");
+
+    // --- A purchase no account has -------------------------------------------
+    const orphan = randomUUID();
+    const unknown = await deliver("DID_RENEW", { originalTransactionId: orphan, expiresDate: Date.now() + 30 * DAY });
+    check("an unknown original transaction answers 200", unknown.status === 200 && unknown.data.result === "unknown_purchase", JSON.stringify(unknown));
+    // Nothing was recorded: the purchase is still free for its real owner to sync, with no conflict.
+    const gina = await newAccount();
+    const claimed = await sync(gina, [await xcodeReceipt({ originalTransactionId: orphan, expiresDate: Date.now() + 30 * DAY })]);
+    check("…and recorded nothing (its owner can still sync it, no conflict)", claimed.data.plan === "pro" && claimed.data.conflict === false);
+
+    // --- Refused, and nothing changes ----------------------------------------
+    // Each of these tries to REFUND frank's subscription. If any were believed he would drop to Free.
+    const refundFrank = { originalTransactionId: subscription, purchaseDate: firstEnd, expiresDate: renewalEnd, revocationDate: Date.now() };
+    const stillPro = async () => (await me(frank)).plan === "pro" && (await expiry(frank)) === renewalEnd;
+
+    const untrusted = await buildNotification("REFUND", refundFrank); // pretend-Apple chain, says Sandbox
+    const untrustedResult = await notify(untrusted.signedPayload);
+    check("signed by a chain that isn't Apple's: refused", untrustedResult.status === 400 && untrustedResult.data.ok === false, JSON.stringify(untrustedResult));
+    check("…the refusal says nothing about why", JSON.stringify(untrustedResult.data) === JSON.stringify({ ok: false }));
+    check("…and nothing changed", await stillPro());
+
+    const [head, , tail] = untrusted.signedPayload.split(".");
+    const alteredBody = Buffer.from(JSON.stringify({ ...untrusted.body, notificationUUID: randomUUID() })).toString("base64url");
+    check("a tampered payload is refused and changes nothing",
+      (await notify(`${head}.${alteredBody}.${tail}`)).status === 400 && await stillPro());
+
+    const otherApp = await deliver("REFUND", refundFrank, { bundleId: "com.example.other" });
+    check("a notification for another bundle ID is refused and changes nothing", otherApp.status === 400 && await stillPro());
+    const otherAppInside = await deliver("REFUND", { ...refundFrank, bundleId: "com.example.other" });
+    check("…also when only the transaction inside is for another app", otherAppInside.status === 400 && await stillPro());
+
+    // An acceptable envelope wrapped around a transaction that isn't: the inside is checked too.
+    const badInside = await buildNotification("REFUND", { ...refundFrank, environment: "Sandbox" }, { environment: "Xcode", signing: selfSigned, innerSigning: {} });
+    check("an unverifiable transaction inside an accepted envelope is refused", (await notify(badInside.signedPayload)).status === 400 && await stillPro());
+    const mismatched = await buildNotification("REFUND", { ...refundFrank, environment: "Xcode" }, { environment: "Sandbox", signing: selfSigned });
+    check("an envelope that isn't from Xcode can't carry an Xcode transaction", (await notify(mismatched.signedPayload)).status === 400 && await stillPro());
+    const empty = await deliver("REFUND", null);
+    check("a REFUND with no transaction inside is refused", empty.status === 400 && await stillPro());
+
+    check("garbage is refused", (await notify("this-is-not-a-notification-at-all")).status === 400);
+    const noBody = await fetch(`${BASE_URL}/api/webhooks/app-store`, { method: "POST", headers: { "cf-connecting-ip": runIp }, body: "{}" });
+    check("a body without signedPayload is refused", noBody.status === 400);
+    const oversized = await notify("x".repeat(70_000));
+    check("an oversized body is refused", oversized.status === 413 || oversized.status === 400);
+
+    // --- Expiry ---------------------------------------------------------------
+    // Apple says the period ended: the transaction's expiry date is in the past.
+    const expired = await deliver("EXPIRED", { originalTransactionId: subscription, purchaseDate: firstEnd, expiresDate: Date.now() - 60_000 }, { subtype: "VOLUNTARY" });
+    const afterExpiry = await me(frank);
+    check("EXPIRED with an expiry date in the past returns the plan to free",
+      expired.data.result === "processed" && afterExpiry.plan === "free" && afterExpiry.planSource === "none" && afterExpiry.planExpiresAt === null, JSON.stringify(afterExpiry));
+    const recovered = await deliver("DID_RENEW", { originalTransactionId: subscription, purchaseDate: firstEnd + 1000, expiresDate: firstEnd + 30 * DAY }, { subtype: "BILLING_RECOVERY" });
+    check("a later DID_RENEW makes them Pro again", recovered.status === 200 && (await me(frank)).plan === "pro");
+
+    // Failed charge: Pro lasts exactly as long as the transaction says, grace period or not.
+    for (const [type, subtype] of [["DID_FAIL_TO_RENEW", "GRACE_PERIOD"], ["DID_FAIL_TO_RENEW", undefined], ["GRACE_PERIOD_EXPIRED", undefined]]) {
+      const account = await newAccount();
+      const id = randomUUID();
+      const start = Date.now() - 20 * DAY;
+      await sync(account, [await xcodeReceipt({ originalTransactionId: id, purchaseDate: start, expiresDate: Date.now() + 10 * DAY })]);
+      const stillPaid = await deliver(type, { originalTransactionId: id, purchaseDate: start, expiresDate: Date.now() + 10 * DAY }, { subtype });
+      const paidUp = (await me(account)).plan === "pro";
+      const lapsed = await deliver(type, { originalTransactionId: id, purchaseDate: start, expiresDate: Date.now() - 60_000 }, { subtype });
+      check(`${type}${subtype ? `/${subtype}` : ""}: Pro until the transaction's expiry date, free after it`,
+        stillPaid.status === 200 && paidUp && lapsed.status === 200 && (await me(account)).plan === "free");
+    }
+
+    // --- Lifetime: refund, replay, reversal -----------------------------------
+    const hana = await newAccount();
+    const lifetimeId = randomUUID();
+    const boughtAt = Date.now() - 3 * DAY;
+    const lifetimePurchase = { productId: LIFETIME, originalTransactionId: lifetimeId, transactionId: lifetimeId, purchaseDate: boughtAt, expiresDate: undefined, signedDate: boughtAt };
+    await sync(hana, [await xcodeReceipt(lifetimePurchase)]);
+    const charge = await xcodeNotification("ONE_TIME_CHARGE", lifetimePurchase, { signedDate: boughtAt });
+    const charged = await notify(charge.signedPayload);
+    const owned = await me(hana);
+    check("ONE_TIME_CHARGE for the lifetime purchase: Pro with no end date",
+      charged.data.result === "processed" && owned.plan === "pro" && owned.planExpiresAt === null);
+
+    const refundedAt = Date.now() - 1 * DAY;
+    const refund = await xcodeNotification("REFUND", { ...lifetimePurchase, revocationDate: refundedAt, signedDate: refundedAt }, { signedDate: refundedAt });
+    const refundResult = await notify(refund.signedPayload);
+    const afterRefund = await me(hana);
+    check("REFUND on the lifetime purchase removes Pro",
+      refundResult.data.result === "processed" && afterRefund.plan === "free" && afterRefund.planSource === "none", JSON.stringify(afterRefund));
+
+    check("replaying the earlier ONE_TIME_CHARGE notification does not bring Pro back",
+      (await notify(charge.signedPayload)).data.result === "duplicate" && (await me(hana)).plan === "free");
+    // The same content under a NEW notification ID gets past the ledger; the transaction's dates still stop it.
+    const recharge = await deliver("ONE_TIME_CHARGE", lifetimePurchase, { signedDate: boughtAt });
+    check("…nor does the same purchase re-sent under a new notification ID", recharge.data.result === "processed" && (await me(hana)).plan === "free");
+    check("…nor does the app syncing its old copy", (await sync(hana, [await xcodeReceipt(lifetimePurchase)])).data.plan === "free");
+
+    const reversedAt = Date.now();
+    const reversal = await xcodeNotification("REFUND_REVERSED", { ...lifetimePurchase, signedDate: reversedAt }, { signedDate: reversedAt });
+    const reversalResult = await notify(reversal.signedPayload);
+    const restored = await me(hana);
+    check("REFUND_REVERSED restores Pro",
+      reversalResult.data.result === "processed" && restored.plan === "pro" && restored.planSource === "store" && restored.planExpiresAt === null, JSON.stringify(restored));
+
+    check("Apple retrying the old REFUND (same ID) after the reversal changes nothing",
+      (await notify(refund.signedPayload)).data.result === "duplicate" && (await me(hana)).plan === "pro");
+    await deliver("REFUND", { ...lifetimePurchase, revocationDate: refundedAt, signedDate: refundedAt }, { signedDate: refundedAt });
+    check("…and the reversed refund under a new notification ID doesn't take Pro away again", (await me(hana)).plan === "pro");
+
+    // A second, separate refund after the reversal is real and applies.
+    const secondRefundAt = Date.now() + 5000;
+    await deliver("REFUND", { ...lifetimePurchase, revocationDate: secondRefundAt, signedDate: secondRefundAt });
+    check("a new refund after the reversal does remove Pro", (await me(hana)).plan === "free");
+    check("replaying the old REFUND_REVERSED does not undo the new refund",
+      (await notify(reversal.signedPayload)).data.result === "duplicate" && (await me(hana)).plan === "free");
+    await deliver("REFUND_REVERSED", { ...lifetimePurchase, signedDate: reversedAt }, { signedDate: reversedAt });
+    check("…not even under a new notification ID (it was signed before the new refund)", (await me(hana)).plan === "free");
+
+    // The reversal arrives although we never heard about the refund, then the refund turns up late.
+    const ivy = await newAccount();
+    const ivyPurchase = { ...lifetimePurchase, originalTransactionId: randomUUID(), transactionId: randomUUID() };
+    await sync(ivy, [await xcodeReceipt(ivyPurchase)]);
+    await deliver("REFUND_REVERSED", { ...ivyPurchase, signedDate: Date.now() });
+    await deliver("REFUND", { ...ivyPurchase, revocationDate: refundedAt, signedDate: refundedAt }, { signedDate: refundedAt });
+    check("a refund delivered only after its reversal is not recorded", (await me(ivy)).plan === "pro");
+
+    // REVOKE (Family Sharing ended) carries a revocation date like a refund.
+    const jo = await newAccount();
+    const joId = randomUUID();
+    await sync(jo, [await xcodeReceipt({ originalTransactionId: joId, purchaseDate: boughtAt, expiresDate: Date.now() + 20 * DAY })]);
+    await deliver("REVOKE", { originalTransactionId: joId, purchaseDate: boughtAt, expiresDate: Date.now() + 20 * DAY, revocationDate: Date.now() });
+    check("REVOKE removes Pro", (await me(jo)).plan === "free");
+
+    // --- Rate limit -----------------------------------------------------------
+    // 60 per ten minutes per address. Uses its own pretend address so it can't
+    // affect the checks above, and garbage so nothing costly runs.
+    const floodIp = `10.200.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`;
+    const statuses = [];
+    for (let i = 0; i < 61; i += 1) statuses.push((await notify("this-is-not-a-notification-at-all", floodIp)).status);
+    check("the 61st request from one address in ten minutes is rate-limited",
+      statuses.slice(0, 60).every((code) => code === 400) && statuses[60] === 429, `last: ${statuses[60]}`);
+    check("…other addresses are not affected", (await deliver("TEST", null)).status === 200);
+  }
 }
 
 rmSync(work, { recursive: true, force: true });

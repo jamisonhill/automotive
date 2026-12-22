@@ -56,6 +56,7 @@ Open <http://localhost:3000>.
 | `npm run db:migrate` | Create a named migration |
 | `npm run db:studio` | Browse the DB in Prisma Studio |
 | `node scripts/check-mobile-api.mjs` | End-to-end check of the mobile API against a running dev server |
+| `node scripts/check-purchases.mjs` | Checks for App Store purchases and server notifications. Alone it tests the signature verifier; with `BASE_URL=` set to a dev server started with `APP_STORE_ALLOW_XCODE=1` it also exercises `/api/v1/purchases/sync` and `/api/webhooks/app-store` |
 | `node scripts/check-account.mjs` | End-to-end check of export, account deletion, notification preferences, consent and email — see the top of the file for the env vars it needs |
 
 ## Deploy
@@ -117,6 +118,71 @@ The API key, recipients and message bodies are never logged.
 
 `RESEND_API_BASE` also exists, but only for tests: it points the app at a fake Resend
 API (see `scripts/check-account.mjs`). Leave it unset in production.
+
+### App Store Server Notifications
+
+`POST /api/webhooks/app-store` is where Apple tells the server that something happened
+to a purchase: a subscription renewed or expired, a purchase was refunded, a refund was
+reversed. Without it the server only finds out when the person next opens the iPhone
+app (which sends its receipts to `/api/v1/purchases/sync`), so a web-only subscriber
+would drop to Free at each renewal and a refund would keep Pro until the next launch.
+
+**What to paste into App Store Connect** (once the app record exists; on the app's
+*App Information* page, section *App Store Server Notifications*). Use the same URL for
+both, and choose **Version 2** for both:
+
+| Field | Value |
+|---|---|
+| Production Server URL | `https://domelight.obedworks.com/api/webhooks/app-store` |
+| Sandbox Server URL | `https://domelight.obedworks.com/api/webhooks/app-store` |
+
+**No secret to configure.** The URL is public and has no password or token. Every
+notification is a signed message, and the server acts on it only after checking that the
+signature chains to Apple's root certificate (Apple Root CA G3, built into the server:
+`src/lib/app-store/apple-root.ts`) and that it is for the bundle ID
+`com.obedworks.domelight`. The transaction inside each notification is signed separately
+and checked again. Anything else gets a bare `400` and changes nothing. There are no
+environment variables for this endpoint.
+
+Good to know:
+
+- A notification only does something if the purchase is already attached to an account
+  (the app synced it at least once). Otherwise it is answered `200` and ignored, because
+  Apple's message doesn't say which Domelight account bought it.
+- Sandbox notifications (TestFlight, App Review) reach the production server too. As
+  with the app's sync, they only count for accounts flagged `isReviewAccount`.
+- Processed notifications are remembered in the `WebhookEvent` table (`provider =
+  'app_store'`), so Apple's retries are harmless. No migration was needed.
+- Each notification writes one line to the server log, starting `[webhooks/app-store]`.
+- What each notification type does is tabled in `src/lib/app-store/notification-types.ts`.
+- Requests are limited to 60 per ten minutes per address. Apple calls from `17.0.0.0/8`;
+  if notifications never arrive, check that nothing in front of the server (Cloudflare
+  rules) is blocking POSTs from that range.
+
+**Sending a test notification.** App Store Connect has no "send test" button; Apple
+provides an API call for it. After the URLs above are saved:
+
+1. In App Store Connect, under *Users and Access → Integrations → In-App Purchase*,
+   create a key. Note the **Key ID** and **Issuer ID** and download the `.p8` file
+   (keep it out of the repo).
+2. Use them to make a signed token (a JWT) as Apple describes in
+   [Generating JSON Web Tokens for API requests](https://developer.apple.com/documentation/appstoreserverapi/generating-json-web-tokens-for-api-requests).
+3. Ask Apple to send the test. The sandbox host sends to the Sandbox URL, the
+   production host to the Production URL:
+   ```bash
+   curl -X POST -H "Authorization: Bearer $TOKEN" https://api.storekit-sandbox.apple.com/inApps/v1/notifications/test
+   curl -X POST -H "Authorization: Bearer $TOKEN" https://api.storekit.apple.com/inApps/v1/notifications/test
+   ```
+   The answer contains a `testNotificationToken`. A `404` means Apple has no URL saved
+   for that environment.
+4. Within a few seconds the server log should show
+   `[webhooks/app-store] TEST <id>: nothing to do for this type`. To see what Apple
+   recorded from its side (the HTTP status our server answered), call
+   `GET …/inApps/v1/notifications/test/<testNotificationToken>` with the same token.
+
+A `TEST` notification changes nothing; it only proves that Apple can reach the URL and
+that the server accepts Apple's signature. A sandbox purchase from a TestFlight build
+(signed in as a review account) exercises the rest.
 
 Server details, backups and rollback are in `RUNBOOK.md` in the `serverMigration` repo.
 The setup guides in `docs/` describe the retired NAS deployment and the parked Render

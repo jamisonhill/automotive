@@ -21,10 +21,22 @@ export interface RecordResult {
   unknownProducts: number;
 }
 
+export interface RecordOptions {
+  /**
+   * Set ONLY when Apple itself told us, in a verified REFUND_REVERSED server
+   * notification, that it took a refund back. The value is when Apple signed
+   * that statement. It lets these transactions clear a refund we recorded
+   * before that moment; without it (the app's sync never passes it) a
+   * recorded refund can only be replaced by a purchase made after the refund.
+   */
+  refundReversedAt?: Date;
+}
+
 /** Save what these verified transactions say, then refresh the person's plan. */
 export async function recordTransactions(
   userId: string,
   transactions: StoreTransaction[],
+  options: RecordOptions = {},
 ): Promise<RecordResult> {
   let conflicts = 0;
   let unknownProducts = 0;
@@ -106,6 +118,12 @@ export async function recordTransactions(
       // group). A copy of the refunded transaction always has a purchase date
       // BEFORE the refund, so it can never qualify.
       //
+      // The one exception is `options.refundReversedAt`: Apple said, in a
+      // signed server notification, that the refund was reversed. Then a
+      // receipt with no revocation date may also clear a refund that we
+      // recorded BEFORE Apple signed that statement. A refund dated after it
+      // is a different, newer refund and stays.
+      //
       // All of it is in the WHERE of a single statement so that two requests
       // arriving together (the refund and the stale copy) cannot interleave
       // into the wrong answer.
@@ -117,7 +135,15 @@ export async function recordTransactions(
           purchasedAt: { lte: transaction.purchaseDate },
           ...(isRefund
             ? {}
-            : { OR: [{ revokedAt: null }, { revokedAt: { lt: transaction.purchaseDate } }] }),
+            : {
+                OR: [
+                  { revokedAt: null },
+                  { revokedAt: { lt: transaction.purchaseDate } },
+                  ...(options.refundReversedAt
+                    ? [{ revokedAt: { lt: options.refundReversedAt } }]
+                    : []),
+                ],
+              }),
         },
         data: fields,
       });
