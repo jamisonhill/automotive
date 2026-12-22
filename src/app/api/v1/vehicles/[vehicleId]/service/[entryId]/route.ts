@@ -4,9 +4,11 @@ import { apiError, parseJsonBody, serviceBodySchema } from "@/lib/api-validators
 import { prisma } from "@/lib/db";
 import { syncOdometerMirror, WRITE_TRANSACTION } from "@/lib/fuel";
 import { findOdometerSuspect, odometerSuspectResponse } from "@/lib/odometer-check";
+import { deletePhotoFiles, serviceEntryPhotoFiles } from "@/lib/photo-service";
 import { deleteReceiptFile } from "@/lib/receipts";
 import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
-import { getServiceTypeById, serviceLabel } from "@/lib/service-types";
+import { ENTRY_PHOTOS, serviceEntryJson } from "@/lib/service-entry-json";
+import { getServiceTypeById } from "@/lib/service-types";
 
 /*
  * /api/v1/vehicles/:vehicleId/service/:entryId — read, edit, delete one
@@ -24,7 +26,13 @@ type RouteContext = { params: Promise<{ vehicleId: string; entryId: string }> };
 
 const ENTRY_NOT_FOUND = "Service entry not found.";
 
-/** GET → `{ entry }` for the edit screen. Any role can read. */
+/**
+ * GET → `{ entry }` for the edit screen. Any role can read.
+ *
+ * The entry's shape (including the part/oil details and the list of attached
+ * photos) is built by serviceEntryJson — the same function GET .../service/last
+ * uses, so the two always match.
+ */
 export async function GET(_req: Request, { params }: RouteContext): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
@@ -35,34 +43,30 @@ export async function GET(_req: Request, { params }: RouteContext): Promise<Resp
 
   // Filtering on vehicleId as well as id is the cross-vehicle guard: an entry
   // id from someone else's vehicle simply isn't found.
-  const entry = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
+  const entry = await prisma.serviceEntry.findFirst({
+    where: { id: entryId, vehicleId },
+    include: { photos: ENTRY_PHOTOS },
+  });
   if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
 
-  return Response.json({
-    entry: {
-      id: entry.id,
-      serviceType: entry.serviceType,
-      // Human label: the catalog label, or what the user typed for "custom".
-      label: serviceLabel(entry.serviceType, entry.customLabel),
-      category: entry.category,
-      customLabel: entry.customLabel,
-      performedAt: entry.performedAt.toISOString(),
-      odometer: entry.odometer,
-      totalCost: entry.totalCost,
-      partsCost: entry.partsCost,
-      laborCost: entry.laborCost,
-      diy: entry.diy,
-      shopName: entry.shopName,
-      notes: entry.notes,
-    },
-  });
+  return Response.json({ entry: serviceEntryJson(entry) });
 }
 
 /**
- * PATCH → edit the entry. Member+. The body is the same as POST and REPLACES
- * the fields it carries (an omitted/null optional field clears that value).
- * Everything the mobile body does NOT carry — receipt, part brand/number,
- * warranty, oil details, symptoms/diagnosis, linked issue — is left untouched.
+ * PATCH → edit the entry. Member+. The body is the same as POST (minus
+ * `clientId`). Two groups of fields behave differently, on purpose:
+ *
+ *   - The original fields (customLabel, the three costs, diy, shopName,
+ *     notes): the body REPLACES them — leaving one out, or sending null,
+ *     clears that value.
+ *   - The six detail fields (partBrand, partNumber, oilType, oilViscosity,
+ *     oilFilterPart, oilQuarts): a key that is ABSENT leaves the stored value
+ *     alone; null or "" clears it; a value replaces it. An older build of the
+ *     phone app doesn't know these fields and so never sends them — it must
+ *     not erase what the web form saved.
+ *
+ * Everything the mobile body does not carry at all — receipt, part condition,
+ * supplier, warranty, symptoms/diagnosis, linked issue — is left untouched.
  *
  * The entry, its odometer reading and the reminder advance are saved in ONE
  * transaction, like POST: a failure between them used to leave the mileage
@@ -125,6 +129,15 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
         diy: input.diy,
         shopName: input.shopName ?? null,
         notes: input.notes ?? null,
+        // Detail fields, passed through exactly as parsed (no `?? null`):
+        // Prisma skips a column whose value is `undefined` (key absent from
+        // the body), writes NULL for `null`, and saves anything else.
+        partBrand: input.partBrand,
+        partNumber: input.partNumber,
+        oilType: input.oilType,
+        oilViscosity: input.oilViscosity,
+        oilFilterPart: input.oilFilterPart,
+        oilQuarts: input.oilQuarts,
       },
     });
 
@@ -156,9 +169,10 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
 }
 
 /**
- * DELETE → remove the entry, its odometer reading, and its receipt file.
- * Member+. Reminders that were counting from this entry fall back to the
- * latest remaining entry of the same type (or to "last done unknown").
+ * DELETE → remove the entry, its odometer reading, its attached photos (rows
+ * and files) and its receipt file. Member+. Reminders that were counting from
+ * this entry fall back to the latest remaining entry of the same type (or to
+ * "last done unknown").
  */
 export async function DELETE(_req: Request, { params }: RouteContext): Promise<Response> {
   const auth = await apiAuth();
@@ -173,10 +187,18 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
   const entry = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
 
-  // Drop the linked odometer reading with the entry, in one transaction, so
-  // a failure can't leave a reading that points at nothing.
+  // Note the attached photos' file names while their rows still exist; the
+  // files are removed further down, after the rows are gone.
+  const photoFiles = await serviceEntryPhotoFiles(entryId);
+
+  // Drop the linked odometer reading and the photo rows with the entry, in
+  // one transaction, so a failure can't leave a reading or a photo that
+  // points at nothing. (The database would remove the photo rows by itself —
+  // Photo.serviceEntry is "onDelete: Cascade" — but saying it here keeps that
+  // from depending on a database setting.)
   await prisma.$transaction([
     prisma.odometerReading.deleteMany({ where: { sourceId: entryId, source: "service" } }),
+    prisma.photo.deleteMany({ where: { serviceEntryId: entryId } }),
     prisma.serviceEntry.delete({ where: { id: entryId } }),
   ]);
 
@@ -189,6 +211,9 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
 
   // Best-effort: remove the receipt file from disk (never throws).
   await deleteReceiptFile(entry.receiptPath);
+  // Same for the photos' files. Before this they were left on the server for
+  // good: the rows were gone, so nothing knew the files existed.
+  await deletePhotoFiles(photoFiles);
 
   return Response.json({ ok: true });
 }

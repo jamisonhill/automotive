@@ -617,7 +617,9 @@ async function main() {
     JSON.stringify(Object.keys(serviceEntry).sort()) ===
       JSON.stringify([
         "category", "customLabel", "diy", "id", "label", "laborCost", "notes", "odometer",
-        "partsCost", "performedAt", "serviceType", "shopName", "totalCost",
+        // Added by the service-detail work: the part/oil fields and the photo list.
+        "oilFilterPart", "oilQuarts", "oilType", "oilViscosity", "partBrand", "partNumber",
+        "partsCost", "performedAt", "photos", "serviceType", "shopName", "totalCost",
       ]) &&
       serviceEntry.label === "Oil change" &&
       serviceEntry.category === "routine" &&
@@ -1621,6 +1623,367 @@ async function main() {
       (b) => b.code === "quota_exceeded" && b.used === 3 && b.limit === 3,
     );
     expect("a failing scan when the quota is already used up is 402, not 502 (nothing is sent to the model)", await scan({ bytes: failing }), 402);
+  }
+
+  // =====================================================================
+  // SERVICE DETAIL  (branch feat/service-detail)
+  // Part and oil fields on service entries, safe retries with `clientId`,
+  // GET /service/last ("same as last time"), and receipt photos.
+  // Uses its own account and vehicles so nothing above is disturbed.
+  // =====================================================================
+  console.log("\n# service detail (part/oil fields, clientId retries, service/last, receipt photos)");
+  {
+    const DETAIL_FIELDS = ["partBrand", "partNumber", "oilViscosity", "oilType", "oilFilterPart", "oilQuarts"];
+    const account = await signUp("detail");
+    const user = account.token;
+    const makeCar = async (nickname) =>
+      (await call("POST", "/api/v1/vehicles", { token: user, body: { nickname, year: 2020, make: "Subaru", model: "Outback" } })).body.vehicle.id;
+    const car = await makeCar("Detail Car");
+    const otherCar = await makeCar("Other Car");
+    const carBase = `/api/v1/vehicles/${car}`;
+    const otherBase = `/api/v1/vehicles/${otherCar}`;
+    check("setup: the detail account has two vehicles", Boolean(car && otherCar));
+
+    const post = (body, { token = user, vehicleBase = carBase } = {}) => call("POST", `${vehicleBase}/service`, { token, body });
+    const patch = (id, body, token = user) => call("PATCH", `${carBase}/service/${id}`, { token, body });
+    const getEntry = async (id, token = user) => (await call("GET", `${carBase}/service/${id}`, { token })).body.entry;
+    const last = (serviceType, { token = user, vehicleBase = carBase } = {}) =>
+      call("GET", `${vehicleBase}/service/last${serviceType === undefined ? "" : `?serviceType=${encodeURIComponent(serviceType)}`}`, { token });
+    const pick = (entry) => Object.fromEntries(DETAIL_FIELDS.map((field) => [field, entry?.[field]]));
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    // confirmOdometer: these checks are about the detail fields, not about
+    // the odometer sanity rule, so every body says "the reading is right".
+    const oilBody = (daysBack, odometer, extra = {}) => ({
+      serviceType: "oil_change",
+      performedAt: daysAgo(daysBack),
+      odometer,
+      confirmOdometer: true,
+      diy: true,
+      totalCost: 52.4,
+      ...extra,
+    });
+    const details = {
+      partBrand: "Mobil 1",
+      partNumber: "M1-0W20-5QT",
+      oilViscosity: "0W-20",
+      oilType: "synthetic",
+      oilFilterPart: "Subaru 15208AA15A",
+      oilQuarts: 4.5,
+    };
+
+    // --- create with every detail field, read them back -------------------
+    const firstReply = expect(
+      "POST /service with all six detail fields is 201 { ok, id } (no `deduped` key on a new entry)",
+      await post(oilBody(30, 60000, details)),
+      201,
+      (b) => b.ok === true && typeof b.id === "string" && !("deduped" in b),
+    );
+    const firstId = firstReply.body.id;
+    const firstEntry = await getEntry(firstId);
+    check("GET /service/:id returns the six detail fields as saved", same(pick(firstEntry), details), JSON.stringify(firstEntry));
+    check(
+      "GET /service/:id has `photos: []` for an entry with no photos, and never a clientId",
+      Array.isArray(firstEntry.photos) && firstEntry.photos.length === 0 && !("clientId" in firstEntry),
+      JSON.stringify(firstEntry),
+    );
+    check(
+      "GET /service/:id keeps every field it had before (label, costs, diy, ...)",
+      firstEntry.id === firstId && firstEntry.label === "Oil change" && firstEntry.category === "routine" && firstEntry.odometer === 60000 &&
+        firstEntry.totalCost === 52.4 && firstEntry.partsCost === null && firstEntry.diy === true && firstEntry.notes === null,
+      JSON.stringify(firstEntry),
+    );
+    const plainId = (await post({ serviceType: "tire_rotation", performedAt: daysAgo(29), odometer: 60050, confirmOdometer: true })).body.id;
+    const plainEntry = await getEntry(plainId);
+    check(
+      "an entry created without detail fields returns all six as null (the keys are still there)",
+      DETAIL_FIELDS.every((field) => field in plainEntry && plainEntry[field] === null),
+      JSON.stringify(plainEntry),
+    );
+    expect(
+      "POST /service: detail text is trimmed, and \"\" / null count as not set",
+      await post({ serviceType: "air_filter", performedAt: daysAgo(28), odometer: 60100, confirmOdometer: true, partBrand: "  Wix  ", partNumber: "", oilType: null }),
+      201,
+    );
+    const trimmed = (await last("air_filter")).body.entry;
+    check("…read back: partBrand \"Wix\", partNumber null, oilType null", trimmed.partBrand === "Wix" && trimmed.partNumber === null && trimmed.oilType === null, JSON.stringify(trimmed));
+
+    // --- validation --------------------------------------------------------
+    expect400("POST /service with oilType \"olive\" is 400 and names the allowed types", await post(oilBody(1, 70000, { oilType: "olive" })), "oilType: Must be one of: conventional, synthetic, high-mileage, blend");
+    for (const oilType of ["conventional", "synthetic", "high-mileage", "blend"]) {
+      check(`oilType "${oilType}" is accepted`, (await patch(firstId, oilBody(30, 60000, { oilType }))).status === 200);
+    }
+    await patch(firstId, oilBody(30, 60000, { oilType: "synthetic" }));
+    expect400("POST /service with oilQuarts 0 is 400", await post(oilBody(1, 70000, { oilQuarts: 0 })), "oilQuarts");
+    expect400("POST /service with oilQuarts 51 is 400", await post(oilBody(1, 70000, { oilQuarts: 51 })), "oilQuarts");
+    expect400("POST /service with oilQuarts -1 is 400", await post(oilBody(1, 70000, { oilQuarts: -1 })), "oilQuarts");
+    expect400("POST /service with oilQuarts as a string is 400 (JSON numbers only)", await post(oilBody(1, 70000, { oilQuarts: "4.5" })), "oilQuarts");
+    expect400("POST /service with a 121-character partBrand is 400", await post(oilBody(1, 70000, { partBrand: "x".repeat(121) })), "partBrand");
+    expect400("POST /service with a 121-character partNumber is 400", await post(oilBody(1, 70000, { partNumber: "x".repeat(121) })), "partNumber");
+    expect400("POST /service with a 121-character oilFilterPart is 400", await post(oilBody(1, 70000, { oilFilterPart: "x".repeat(121) })), "oilFilterPart");
+    expect400("POST /service with a 21-character oilViscosity is 400", await post(oilBody(1, 70000, { oilViscosity: "x".repeat(21) })), "oilViscosity");
+    expect400("POST /service with an empty clientId is 400", await post(oilBody(1, 70000, { clientId: "" })), "clientId");
+    expect400("POST /service with a 101-character clientId is 400", await post(oilBody(1, 70000, { clientId: "c".repeat(101) })), "clientId");
+    expect400("PATCH /service/:id with oilType \"olive\" is 400", await patch(firstId, oilBody(30, 60000, { oilType: "olive" })), "oilType");
+    expect400("PATCH /service/:id with oilQuarts 0 is 400", await patch(firstId, oilBody(30, 60000, { oilQuarts: 0 })), "oilQuarts");
+    expect400("PATCH /service/:id with oilQuarts 51 is 400", await patch(firstId, oilBody(30, 60000, { oilQuarts: 51 })), "oilQuarts");
+    check("side effect: none of the refused requests created or changed anything", same(pick(await getEntry(firstId)), details) && (await last("oil_change")).body.entry.id === firstId);
+    expect("oilQuarts 50 (the largest allowed) is accepted", await patch(firstId, oilBody(30, 60000, { oilQuarts: 50 })), 200);
+    await patch(firstId, oilBody(30, 60000, { oilQuarts: 4.5 }));
+
+    // --- PATCH: absent leaves it, null / "" clears it, a value replaces it --
+    expect(
+      "PATCH /service/:id from an OLDER app build (no detail keys at all) is 200",
+      await patch(firstId, oilBody(30, 60000, { totalCost: 55, notes: "edited by an old build" })),
+      200,
+      (b) => b.ok === true,
+    );
+    let afterPatch = await getEntry(firstId);
+    check(
+      "…a key ABSENT from the body leaves all six stored values untouched (and the rest of the edit is saved)",
+      same(pick(afterPatch), details) && afterPatch.totalCost === 55 && afterPatch.notes === "edited by an old build",
+      JSON.stringify(afterPatch),
+    );
+    expect("PATCH /service/:id with partBrand null, oilViscosity \"\", oilQuarts null is 200", await patch(firstId, oilBody(30, 60000, { partBrand: null, oilViscosity: "", oilQuarts: null })), 200);
+    afterPatch = await getEntry(firstId);
+    check(
+      "…null and \"\" CLEAR those three; the three keys that were absent are still there",
+      same(pick(afterPatch), { ...details, partBrand: null, oilViscosity: null, oilQuarts: null }),
+      JSON.stringify(afterPatch),
+    );
+    expect("PATCH /service/:id with partBrand, oilType and oilQuarts values is 200", await patch(firstId, oilBody(30, 60000, { partBrand: "Castrol", oilType: "blend", oilQuarts: 5 })), 200);
+    afterPatch = await getEntry(firstId);
+    check(
+      "…a value REPLACES; absent keys keep what they had (partNumber, oilFilterPart kept; oilViscosity still cleared)",
+      same(pick(afterPatch), { ...details, partBrand: "Castrol", oilType: "blend", oilQuarts: 5, oilViscosity: null }),
+      JSON.stringify(afterPatch),
+    );
+    expect("PATCH /service/:id clearing all six at once is 200", await patch(firstId, oilBody(30, 60000, Object.fromEntries(DETAIL_FIELDS.map((field) => [field, null])))), 200);
+    check("…all six are null", same(pick(await getEntry(firstId)), Object.fromEntries(DETAIL_FIELDS.map((field) => [field, null]))));
+    expect("PATCH /service/:id setting all six again is 200", await patch(firstId, oilBody(30, 60000, details)), 200);
+    check("…all six are back", same(pick(await getEntry(firstId)), details));
+
+    // --- clientId: a retried POST must not create a twin -------------------
+    const oilReminderId = (
+      await call("POST", `${carBase}/reminders`, { token: user, body: { label: "Oil change", serviceType: "oil_change", intervalMiles: 5000 } })
+    ).body.id;
+    const reminder = async () => (await call("GET", `${carBase}/reminders`, { token: user })).body.reminders.find((r) => r.id === oilReminderId);
+    check("setup: the new Oil change reminder starts from the entry already on file (60,000)", (await reminder())?.lastDoneMiles === 60000, JSON.stringify(await reminder()));
+
+    const clientId = `check-${randomBytes(8).toString("hex")}`;
+    const queued = oilBody(5, 66000, { ...details, clientId });
+    const savedReply = expect("POST /service with a clientId is 201 the first time", await post(queued), 201, (b) => b.ok === true && b.id && !("deduped" in b));
+    const savedId = savedReply.body.id;
+    const reminderAfterSave = await reminder();
+    check("side effect: the entry advanced the Oil change reminder to 66,000", reminderAfterSave.lastDoneMiles === 66000 && reminderAfterSave.lastDoneAt === queued.performedAt, JSON.stringify(reminderAfterSave));
+    expect(
+      "the SAME POST again (a retry after a lost reply) is 200 { ok, id: <same id>, deduped: true }",
+      await post(queued),
+      200,
+      (b) => b.ok === true && b.id === savedId && b.deduped === true,
+    );
+    // A retry whose body differs proves the second request wrote nothing: if
+    // it had been applied, the entry and the reminder would now say 67,000.
+    expect(
+      "a retry with the same clientId but a DIFFERENT body is still 200 deduped with the first id",
+      await post(oilBody(4, 67000, { partBrand: "Changed", clientId })),
+      200,
+      (b) => b.id === savedId && b.deduped === true,
+    );
+    const afterRetry = await getEntry(savedId);
+    check("…the stored entry is the first one, unchanged", afterRetry.odometer === 66000 && afterRetry.performedAt === queued.performedAt && same(pick(afterRetry), details), JSON.stringify(afterRetry));
+    const reminderAfterRetry = await reminder();
+    check(
+      "…and the reminder was advanced once, not twice (still 66,000 on the first entry's date)",
+      reminderAfterRetry.lastDoneMiles === 66000 && reminderAfterRetry.lastDoneAt === reminderAfterSave.lastDoneAt,
+      JSON.stringify(reminderAfterRetry),
+    );
+    check("…GET /service/last still returns that one entry", (await last("oil_change")).body.entry.id === savedId);
+    expect("PATCH /service/:id carrying a clientId is 200 (the key is ignored)", await patch(savedId, { ...queued, clientId: "something-else" }), 200);
+    if (database) {
+      const one = (sqlText, ...args) => database.prepare(sqlText).get(...args);
+      check("database: exactly one ServiceEntry row has that clientId", one("SELECT COUNT(*) AS n FROM ServiceEntry WHERE vehicleId = ? AND clientId = ?", car, clientId).n === 1);
+      check("database: the vehicle has exactly two oil_change rows (no twin)", one("SELECT COUNT(*) AS n FROM ServiceEntry WHERE vehicleId = ? AND serviceType = 'oil_change'", car).n === 2);
+      check("database: PATCH did not change the stored clientId", one("SELECT clientId FROM ServiceEntry WHERE id = ?", savedId).clientId === clientId);
+      const mirror = () => database.prepare("SELECT miles FROM OdometerReading WHERE source = 'service' AND sourceId = ?").all(savedId);
+      check("database: the entry has exactly one odometer mirror row (66,000)", mirror().length === 1 && mirror()[0].miles === 66000, JSON.stringify(mirror()));
+      // Simulate a save that died halfway: the entry exists, its odometer row doesn't.
+      database.prepare("DELETE FROM OdometerReading WHERE source = 'service' AND sourceId = ?").run(savedId);
+      expect("a deduped retry of an entry whose odometer row is missing is still 200 deduped", await post(queued), 200, (b) => b.id === savedId && b.deduped === true);
+      check("…and it put the odometer mirror row back (one row, 66,000)", mirror().length === 1 && mirror()[0].miles === 66000, JSON.stringify(mirror()));
+    } else {
+      skip("clientId retry: one row, one odometer mirror, mirror repaired", "set SCRATCH_DB");
+    }
+    const otherCarReply = expect(
+      "the same clientId on a DIFFERENT vehicle is a new entry (201): the id is per vehicle",
+      await post(oilBody(5, 12000, { clientId }), { vehicleBase: otherBase }),
+      201,
+      (b) => b.id && b.id !== savedId,
+    );
+    const otherCarEntry = otherCarReply.body.id;
+    // Six copies of one queued entry sent at the same moment: one is saved,
+    // the other five are told about it.
+    const burstClientId = `burst-${randomBytes(8).toString("hex")}`;
+    const burst = await Promise.all(
+      Array.from({ length: 6 }, () => post({ serviceType: "wiper_blades", performedAt: daysAgo(3), odometer: 66100, confirmOdometer: true, clientId: burstClientId })),
+    );
+    const burstIds = new Set(burst.map((reply) => reply.body?.id));
+    check(
+      "6 identical POSTs sent at once: one 201, five 200 deduped, all with the same id",
+      burst.filter((r) => r.status === 201).length === 1 && burst.filter((r) => r.status === 200 && r.body.deduped === true).length === 5 && burstIds.size === 1,
+      JSON.stringify(burst.map((r) => [r.status, r.body])).slice(0, 400),
+    );
+    if (database) {
+      const rows = database.prepare("SELECT COUNT(*) AS n FROM ServiceEntry WHERE vehicleId = ? AND clientId = ?").get(car, burstClientId).n;
+      const mirrors = database.prepare("SELECT COUNT(*) AS n FROM OdometerReading WHERE source = 'service' AND sourceId = ?").get([...burstIds][0] ?? "").n;
+      check("database: the burst left one entry and one odometer row", rows === 1 && mirrors === 1, JSON.stringify({ rows, mirrors }));
+    } else {
+      skip("burst left one entry and one odometer row", "set SCRATCH_DB");
+    }
+    const cabinBody = { serviceType: "cabin_filter", performedAt: daysAgo(2), odometer: 66200, confirmOdometer: true };
+    const firstCabin = expect("POST /service WITHOUT a clientId, sent twice, creates two entries — only a clientId makes a retry safe", await post(cabinBody), 201).body.id;
+    const secondCabin = expect("…the second one is 201 with a different id", await post(cabinBody), 201, (b) => b.id !== firstCabin).body.id;
+
+    // --- GET /service/last ---------------------------------------------------
+    const lastOil = expect("GET /service/last?serviceType=oil_change is 200 with an entry", await last("oil_change"), 200, (b) => b.entry && b.entry.id === savedId);
+    check("service/last returns exactly the shape of GET /service/:id", same(lastOil.body.entry, await getEntry(savedId)), JSON.stringify(lastOil.body.entry));
+    check(
+      "service/last has every documented key",
+      same(Object.keys(lastOil.body.entry).sort(), ["category", "customLabel", "diy", "id", "label", "laborCost", "notes", "odometer", "oilFilterPart", "oilQuarts", "oilType", "oilViscosity", "partBrand", "partNumber", "partsCost", "performedAt", "photos", "serviceType", "shopName", "totalCost"]),
+      Object.keys(lastOil.body.entry).sort().join(","),
+    );
+    // An OLD job typed in today: it is the newest row, but not the latest work.
+    const backdated = (await post(oilBody(90, 55000, { partBrand: "Old stuff" }))).body.id;
+    check("service/last goes by when the work was done, not when it was typed in", backdated && (await last("oil_change")).body.entry.id === savedId);
+    check("service/last: two entries on the same instant -> the one saved last", (await last("cabin_filter")).body.entry.id === secondCabin);
+    expect("service/last for a type never logged on this vehicle is 200 { entry: null }", await last("brake_pads"), 200, (b) => "entry" in b && b.entry === null);
+    expect("service/last is per vehicle: the other car's oil change is its own", await last("oil_change", { vehicleBase: otherBase }), 200, (b) => b.entry.id === otherCarEntry);
+    expect("service/last for an unknown type id is 200 { entry: null }", await last("no_such_type"), 200, (b) => b.entry === null);
+    expect("service/last?serviceType=custom with no custom entries is { entry: null }", await last("custom"), 200, (b) => b.entry === null);
+    await post({ serviceType: "custom", customLabel: "Ceramic coat", performedAt: daysAgo(20), odometer: 62000, confirmOdometer: true });
+    const newestCustom = (await post({ serviceType: "custom", customLabel: "Undercoating", performedAt: daysAgo(10), odometer: 64000, confirmOdometer: true, partBrand: "Fluid Film" })).body.id;
+    expect(
+      "service/last?serviceType=custom returns the latest custom entry",
+      await last("custom"),
+      200,
+      (b) => b.entry.id === newestCustom && b.entry.label === "Undercoating" && b.entry.partBrand === "Fluid Film",
+    );
+    expect400("service/last with no serviceType is 400", await last(undefined), "serviceType");
+    expect400("service/last with an empty serviceType is 400", await last(""), "serviceType");
+    expect401("service/last without a token is 401", await last("oil_change", { token: null }));
+    expectNoAccess("service/last as a stranger is 404", await last("oil_change", { token: stranger.token }));
+    expectNoAccess("service/last as a stranger with no serviceType is 404 too (not 400)", await last(undefined, { token: stranger.token }));
+    expectNoAccess("service/last on an unknown vehicle is 404", await last("oil_change", { vehicleBase: `/api/v1/vehicles/${MISSING}` }));
+    // "last" must be its own route, not an entry whose id happens to be "last".
+    check(
+      "routing: /service/last is not handled by the /service/:entryId route (no \"Service entry not found\")",
+      (await last("brake_pads")).status === 200 && (await call("GET", `${carBase}/service/last`, { token: user })).body.message !== "Service entry not found.",
+    );
+    expect("routing: PATCH /service/last is 405 (the route only reads)", await call("PATCH", `${carBase}/service/last`, { token: user, body: oilBody(1, 70000) }), 405);
+    expect("routing: DELETE /service/last is 405", await call("DELETE", `${carBase}/service/last`, { token: user }), 405);
+    check("…and a real entry id still reaches GET /service/:entryId", (await getEntry(savedId)).id === savedId);
+
+    // --- receipt photos ------------------------------------------------------
+    const photosPath = `${carBase}/photos`;
+    const attach = (fields, { token = user, path = photosPath } = {}) => upload(path, { token, bytes: fakeJpeg(`detail-${fields.kind}`), fields });
+    const receiptPhoto = expect(
+      "POST /photos with kind=receipt and serviceEntryId attaches a receipt to the entry",
+      await attach({ kind: "receipt", serviceEntryId: savedId }),
+      200,
+      (b) => b.ok === true && typeof b.id === "string",
+    ).body.id;
+    const beforePhoto = (await attach({ kind: "before", serviceEntryId: savedId })).body.id;
+    const loosePhoto = (await attach({ kind: "vehicle" })).body.id; // a photo of the car, attached to no entry
+    check("setup: three photos uploaded", Boolean(receiptPhoto && beforePhoto && loosePhoto));
+    const wantPhotos = [{ id: receiptPhoto, kind: "receipt" }, { id: beforePhoto, kind: "before" }];
+    check("GET /service/:id lists the entry's photos as [{ id, kind }], oldest first", same((await getEntry(savedId)).photos, wantPhotos), JSON.stringify((await getEntry(savedId)).photos));
+    check("GET /service/last lists the same photos", same((await last("oil_change")).body.entry.photos, wantPhotos));
+    check("another entry's photo list is still empty", same((await getEntry(firstId)).photos, []));
+    expect("the receipt image can be fetched (GET /photos/:id/file)", await call("GET", `/api/v1/photos/${receiptPhoto}/file`, { token: user }), 200);
+    expect400(
+      "POST /photos naming an entry that belongs to ANOTHER vehicle is 400",
+      await attach({ kind: "receipt", serviceEntryId: otherCarEntry }),
+      "service entry",
+    );
+    expect400(
+      "…and the other way round (this car's entry through the other car's URL) is 400",
+      await attach({ kind: "receipt", serviceEntryId: savedId }, { path: `${otherBase}/photos` }),
+      "service entry",
+    );
+    expectNoAccess("POST /photos to the entry as a stranger is 404", await attach({ kind: "receipt", serviceEntryId: savedId }, { token: stranger.token }));
+    check("side effect: the refused uploads attached nothing", same((await getEntry(savedId)).photos, wantPhotos));
+
+    // Roles: give the stranger account a direct share on this vehicle.
+    let memberPhoto = null;
+    if (database && stranger.userId && account.userId) {
+      const setShare = (role) => {
+        database.prepare("DELETE FROM VehicleShare WHERE vehicleId = ? AND userId = ?").run(car, stranger.userId);
+        if (role) {
+          database
+            .prepare("INSERT INTO VehicleShare (id, vehicleId, userId, role, createdByUserId, createdAt) VALUES (?, ?, ?, ?, ?, ?)")
+            .run(`detail_${Date.now()}_${role}`, car, stranger.userId, role, account.userId, Date.now());
+        }
+      };
+      setShare("viewer");
+      expect("a viewer can GET /service/last", await last("oil_change", { token: stranger.token }), 200, (b) => b.entry.id === savedId);
+      check("a viewer sees the detail fields and photos on GET /service/:id", same(await getEntry(savedId, stranger.token), await getEntry(savedId)));
+      expectNoAccess("a viewer cannot attach a receipt photo (404)", await attach({ kind: "receipt", serviceEntryId: savedId }, { token: stranger.token }));
+      expectNoAccess("a viewer cannot POST /service with detail fields (404)", await post(oilBody(1, 70000, details), { token: stranger.token }));
+      setShare("member");
+      memberPhoto = expect(
+        "a member can attach a receipt photo to the entry",
+        await attach({ kind: "receipt", serviceEntryId: savedId }, { token: stranger.token }),
+        200,
+        (b) => b.ok === true && b.id,
+      ).body.id;
+      check(
+        "…and it is listed last (oldest first)",
+        same((await getEntry(savedId)).photos, [...wantPhotos, { id: memberPhoto, kind: "receipt" }]),
+      );
+      expect("a member can PATCH a detail field", await patch(savedId, { ...queued, oilQuarts: 4.7 }, stranger.token), 200);
+      check("…and only that field changed", same(pick(await getEntry(savedId)), { ...details, oilQuarts: 4.7 }));
+      setShare(null);
+      expectNoAccess("with the share removed, service/last is 404 again", await last("oil_change", { token: stranger.token }));
+    } else {
+      skip("viewer / member rules for service/last and receipt photos", "set SCRATCH_DB");
+    }
+
+    // --- deleting the entry removes its photos (rows AND files) -------------
+    const entryPhotoIds = [receiptPhoto, beforePhoto, ...(memberPhoto ? [memberPhoto] : [])];
+    const detailDataDir = process.env.SCRATCH_DATA_DIR ?? null;
+    let onDisk = null;
+    let keys = null;
+    if (database && detailDataDir) {
+      const { access } = await import("node:fs/promises");
+      const { join } = await import("node:path");
+      onDisk = (key) => access(join(detailDataDir, "photos", key)).then(() => true, () => false);
+      keys = Object.fromEntries([...entryPhotoIds, loosePhoto].map((id) => [id, database.prepare("SELECT storageKey FROM Photo WHERE id = ?").get(id)?.storageKey]));
+      const present = await Promise.all(Object.values(keys).map((key) => onDisk(key)));
+      check("before the delete: every photo's file is on disk", present.every(Boolean), JSON.stringify(present));
+    }
+    expect("DELETE /service/:id on an entry with photos is 200", await call("DELETE", `${carBase}/service/${savedId}`, { token: user }), 200, (b) => b.ok === true);
+    const listedAfter = (await call("GET", photosPath, { token: user })).body.photos.map((photo) => photo.id);
+    check(
+      "side effect: the entry's photos are gone from GET /photos; the car's own photo is still there",
+      entryPhotoIds.every((id) => !listedAfter.includes(id)) && listedAfter.includes(loosePhoto),
+      JSON.stringify(listedAfter),
+    );
+    for (const id of entryPhotoIds) {
+      expectNoAccess(`side effect: a deleted entry's photo can no longer be fetched (${id === receiptPhoto ? "receipt" : id === beforePhoto ? "before" : "member's receipt"})`, await call("GET", `/api/v1/photos/${id}/file`, { token: user }));
+    }
+    expect("the car's own photo is still served", await call("GET", `/api/v1/photos/${loosePhoto}/file`, { token: user }), 200);
+    if (database && onDisk && keys) {
+      const rowsLeft = database.prepare("SELECT COUNT(*) AS n FROM Photo WHERE serviceEntryId = ?").get(savedId).n;
+      check("database: no Photo rows are left for the deleted entry", rowsLeft === 0, `${rowsLeft} rows`);
+      const filesLeft = await Promise.all(entryPhotoIds.map((id) => onDisk(keys[id])));
+      check("disk: the deleted entry's photo files were removed (they used to be orphaned)", filesLeft.every((there) => !there), JSON.stringify(filesLeft));
+      check("disk: the car's own photo file was not touched", await onDisk(keys[loosePhoto]));
+    } else {
+      skip("deleting an entry removes its photo rows and files", "set SCRATCH_DB and SCRATCH_DATA_DIR");
+    }
+    check("after the delete, service/last falls back to the previous oil change", (await last("oil_change")).body.entry.id === firstId);
+    check("…and the reminder fell back with it (60,000)", (await reminder()).lastDoneMiles === 60000, JSON.stringify(await reminder()));
+    // The retry token went with the entry, so the same clientId now saves a new one.
+    expect("after the delete, the same clientId creates a fresh entry (201)", await post(queued), 201, (b) => b.id && b.id !== savedId && !("deduped" in b));
   }
 
   console.log("\n# archive");
