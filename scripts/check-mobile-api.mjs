@@ -289,9 +289,13 @@ async function main() {
     200,
     (b) => b.reminders.length === 3,
   ).body.reminders;
+  // The original eleven fields plus the numeric/flag fields added so the
+  // phone can format reminders itself (see reminderJson in src/lib/reminders.ts).
   const reminderKeys = [
-    "detail", "id", "intervalMiles", "intervalMonths", "isActive", "label",
-    "lastDoneAt", "lastDoneMiles", "notes", "serviceType", "status",
+    "daysRemaining", "detail", "dueDate", "dueMiles", "id", "intervalMiles",
+    "intervalMonths", "isActive", "label", "lastDoneAt", "lastDoneMiles",
+    "lastDoneSource", "mileageIsEstimate", "milesRemaining", "needsLastDone",
+    "noDataReason", "notes", "odometerConfidence", "serviceType", "status", "trigger",
   ];
   check(
     "GET /reminders: each item has exactly the documented fields",
@@ -302,8 +306,24 @@ async function main() {
   const oilBefore = firstList.find((r) => r.id === oilReminder);
   check(
     "GET /reminders: Oil change starts overdue (due at 45,000, car at 50,000)",
-    oilBefore.status === "overdue" && oilBefore.detail === "overdue by 5000 mi",
+    // Overdue on BOTH sides: 5,000 mi past due and about 219 days past due
+    // (last done 400 days ago, 6-month interval). The text describes the side
+    // that is further past due at ~30 mi/day — here the date — and the
+    // numbers carry both.
+    oilBefore.status === "overdue" &&
+      oilBefore.dueMiles === 45000 &&
+      oilBefore.milesRemaining === -5000 &&
+      oilBefore.daysRemaining < -200 &&
+      oilBefore.trigger === "date" &&
+      oilBefore.detail === `overdue by ${Math.abs(oilBefore.daysRemaining)} d`,
     JSON.stringify(oilBefore),
+  );
+  const pausedInList = firstList.find((r) => r.id === pausedReminder);
+  check(
+    "GET /reminders: miles-only reminder 49,000 mi overdue reads with a thousands separator",
+    // Paused thing: every 1,000 mi, last done at 1 -> due at 1,001; car at 50,000.
+    pausedInList.detail === "overdue by 48,999 mi" && pausedInList.milesRemaining === -48999 && pausedInList.trigger === "miles",
+    JSON.stringify(pausedInList),
   );
   check(
     "GET /reminders: both overdue reminders come before anything else",
@@ -676,7 +696,24 @@ async function main() {
   expect401("POST /complete without a token is 401", await call("POST", completePath, { body: {} }));
   expectNoAccess("POST /complete as a user with no access is 404", await call("POST", completePath, { token: stranger.token, body: {} }));
   const beforeComplete = Date.now();
-  expect("POST /complete with an empty body marks the reminder done", await call("POST", completePath, { token: owner.token, body: {} }), 200, (b) => b.ok === true);
+  expect400(
+    "POST /complete with a doneAt in the future is 400",
+    await call("POST", completePath, { token: owner.token, body: { doneAt: new Date(Date.now() + 3 * 86_400_000).toISOString() } }),
+    "future",
+  );
+  expect(
+    "POST /complete with an empty body marks the reminder done and returns previous / applied / reminder",
+    await call("POST", completePath, { token: owner.token, body: {} }),
+    200,
+    (b) =>
+      b.ok === true &&
+      // What was saved before, so the phone can offer Undo...
+      b.previous.lastDoneMiles === null && b.previous.lastDoneAt === reminderPatch.lastDoneAt &&
+      // ...what was written, and where the mileage came from...
+      typeof b.applied.lastDoneAt === "string" && b.applied.milesSource === "observed" &&
+      // ...and the reminder as every other endpoint now reports it.
+      b.reminder.id === inspectionReminder && b.reminder.status === "ok",
+  );
   const inspectionAfterComplete = (await listReminders()).find((r) => r.id === inspectionReminder);
   const currentMilesNow = (await detail()).vehicle.currentMiles;
   check(
@@ -695,6 +732,16 @@ async function main() {
     JSON.stringify(inspectionExplicit),
   );
   expect("POST /complete with no body at all is 200", await call("POST", completePath, { token: owner.token }), 200);
+  expect(
+    "POST /complete with restore writes the given values back (Undo)",
+    await call("POST", completePath, { token: owner.token, body: { restore: { lastDoneMiles: 51234, lastDoneAt: explicitDoneAt } } }),
+    200,
+    (b) => b.applied.milesSource === "restored" && b.reminder.lastDoneMiles === 51234 && b.reminder.lastDoneAt === explicitDoneAt,
+  );
+  expect400(
+    "POST /complete with restore AND miles is 400",
+    await call("POST", completePath, { token: owner.token, body: { restore: { lastDoneMiles: 1, lastDoneAt: null }, miles: 2 } }),
+  );
 
   expect401("DELETE /reminders/:id without a token is 401", await call("DELETE", `${base}/reminders/${pausedReminder}`));
   expectNoAccess("DELETE /reminders/:id as a user with no access is 404", await call("DELETE", `${base}/reminders/${pausedReminder}`, { token: stranger.token }));

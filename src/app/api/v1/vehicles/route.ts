@@ -4,13 +4,16 @@ import { accessibleVehicleWhere } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { canAddVehicle } from "@/lib/entitlements";
-import { computeReminderStatus, REMINDER_STATUS_RANK, reminderDetail } from "@/lib/reminders";
 import { householdIdForNewVehicle } from "@/lib/households";
+import { odometerJson } from "@/lib/odometer";
+import { loadReminderStatuses } from "@/lib/reminder-status";
+import { pickNextDue, reminderJson } from "@/lib/reminders";
 
 /**
  * GET /api/v1/vehicles → the caller's garage as VehicleSummary[] (owned +
  * household + shared). Each row is pre-computed for the Garage home card:
- * current mileage, last MPG, and the single most-pressing reminder. Auth:
+ * the odometer (last reading + today's estimate), last MPG, and the single
+ * most-pressing reminder. Auth:
  * Bearer (mobile) or cookie (web).
  */
 export async function GET(): Promise<Response> {
@@ -22,34 +25,23 @@ export async function GET(): Promise<Response> {
     distinct: ["id"],
     orderBy: { createdAt: "asc" },
     include: {
-      odometerReadings: { orderBy: { recordedAt: "desc" }, take: 1 },
       fuelEntries: { orderBy: { filledAt: "desc" }, take: 1 },
-      reminders: { where: { isActive: true } },
     },
   });
 
-  const now = new Date();
+  // Reminder status + odometer estimate for every vehicle in one go, from the
+  // same loader the vehicle screen, the web and the email sweep use.
+  const statuses = await loadReminderStatuses(
+    vehicles.map((v) => v.id),
+    { activeOnly: true },
+  );
+
   const summaries = vehicles.map((v) => {
-    const currentMiles = v.odometerReadings[0]?.miles ?? null;
+    const status = statuses.get(v.id);
     const lastMpg = v.fuelEntries[0]?.tripMpg ?? null;
 
-    // Most-pressing reminder: worst status, then soonest. Reuse the engine.
-    let nextDue: { label: string; status: "ok" | "due_soon" | "overdue"; detail: string } | null = null;
-    let worstRank = -1;
-    const rank = REMINDER_STATUS_RANK;
-    for (const r of v.reminders) {
-      const computed = computeReminderStatus(r, [], currentMiles, now);
-      if (computed.status === "no_data") continue;
-      const thisRank = rank[computed.status];
-      if (thisRank > worstRank) {
-        worstRank = thisRank;
-        nextDue = {
-          label: r.label,
-          status: computed.status,
-          detail: reminderDetail(computed.milesRemaining, computed.daysRemaining),
-        };
-      }
-    }
+    // Most-pressing reminder: worst status, then least runway left.
+    const next = status ? pickNextDue(status.reminders) : null;
 
     return {
       id: v.id,
@@ -57,9 +49,12 @@ export async function GET(): Promise<Response> {
       year: v.year,
       make: v.make,
       model: v.model,
-      currentMiles,
+      // currentMiles (last valid reading), odometerReadAt, estimatedMiles,
+      // mileageIsEstimate, odometerConfidence — see odometerJson().
+      ...(status ? odometerJson(status.odometer) : { currentMiles: null }),
       lastMpg,
-      nextDue,
+      // label / status / detail as before, plus the numeric fields.
+      nextDue: next ? reminderJson(next) : null,
     };
   });
 

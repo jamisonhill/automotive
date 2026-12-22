@@ -2,7 +2,7 @@ import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { parseJsonBody, serviceBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { advanceMatchingReminders } from "@/lib/reminder-advance";
+import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
 import { getServiceTypeById } from "@/lib/service-types";
 
 /**
@@ -72,9 +72,17 @@ export async function POST(
       },
     });
 
-    // Move any active reminder tracking this service type forward
-    // (forward-only; "custom" is skipped inside the helper).
-    await advanceMatchingReminders(vehicleId, input.serviceType, input.odometer, input.performedAt, tx);
+    // Bring every reminder that tracks this service type in step with the
+    // service history, now that it has one more entry ("custom" is skipped
+    // inside the helper). Inside the transaction so both land or neither.
+    await syncRemindersWithServiceHistory(
+      vehicleId,
+      {
+        before: null,
+        after: { serviceType: input.serviceType, odometer: input.odometer, performedAt: input.performedAt },
+      },
+      tx,
+    );
 
     return created.id;
   });
