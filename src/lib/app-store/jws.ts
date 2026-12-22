@@ -40,6 +40,56 @@ export interface StoreTransaction {
   expiresDate: Date | null;
   /** Set when Apple refunded or revoked the purchase. */
   revocationDate: Date | null;
+  /**
+   * When Apple signed THIS copy of the receipt. Apple re-signs a transaction
+   * whenever its state changes (a refund, for example), so of two receipts
+   * for the same purchase the one with the later signedDate is the newer
+   * truth. Null only if the receipt didn't carry one (Apple's always do).
+   */
+  signedDate: Date | null;
+}
+
+/**
+ * May a receipt from this App Store environment give someone Pro on this
+ * server?
+ *
+ * Apple has three environments. "Production" is real money. "Sandbox" is play
+ * money: TestFlight builds, App Review, and anyone with a sandbox Apple ID buy
+ * there for free — and those receipts are signed by Apple just like real ones,
+ * so signature checking alone cannot tell them apart. "Xcode" is the local
+ * test store on a developer's Mac.
+ *
+ * The rule:
+ *   - Production receipts: always fine.
+ *   - Sandbox receipts: fine on a development server. On the PRODUCTION server
+ *     only for accounts flagged `isReviewAccount` (the App Review demo login,
+ *     which must be able to "buy" during review). Everyone else would be
+ *     getting Pro for free.
+ *   - Xcode receipts: never on the production server.
+ *   - Anything else (a value Apple adds later): refused until we decide.
+ *
+ * This is a plain function of its inputs — it reads no environment variables
+ * and no database — so the check script can test the production rule without
+ * running a production server.
+ */
+export function environmentMayGrantPro(input: {
+  /** The receipt's `environment` field. */
+  environment: string;
+  /** Is this the live server (NODE_ENV === "production")? */
+  isProductionServer: boolean;
+  /** User.isReviewAccount for the signed-in account. */
+  isReviewAccount: boolean;
+}): boolean {
+  switch (input.environment) {
+    case "Production":
+      return true;
+    case "Sandbox":
+      return !input.isProductionServer || input.isReviewAccount;
+    case "Xcode":
+      return !input.isProductionServer;
+    default:
+      return false;
+  }
 }
 
 export class StoreVerificationError extends Error {
@@ -213,5 +263,6 @@ function parsePayload(raw: unknown): StoreTransaction {
     purchaseDate,
     expiresDate: date("expiresDate"),
     revocationDate: date("revocationDate"),
+    signedDate: date("signedDate"),
   };
 }
