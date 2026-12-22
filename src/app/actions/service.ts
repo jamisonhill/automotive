@@ -11,6 +11,7 @@ import {
   odometerConfirmed,
   odometerSuspectFormState,
 } from "@/lib/odometer-check";
+import { deletePhotoFiles, serviceEntryPhotoFiles } from "@/lib/photo-service";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { deleteReceiptFile, saveReceiptUpload } from "@/lib/receipts";
 import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
@@ -112,6 +113,7 @@ export async function createServiceEntry(
         oilType: parsed.oilType ?? null,
         oilViscosity: parsed.oilViscosity ?? null,
         oilFilterPart: parsed.oilFilterPart ?? null,
+        oilQuarts: parsed.oilQuarts ?? null,
 
         resolvedIssueId: parsed.resolvedIssueId ?? null,
         notes: parsed.notes ?? null,
@@ -238,6 +240,7 @@ export async function updateServiceEntry(
         oilType: parsed.oilType ?? null,
         oilViscosity: parsed.oilViscosity ?? null,
         oilFilterPart: parsed.oilFilterPart ?? null,
+        oilQuarts: parsed.oilQuarts ?? null,
 
         resolvedIssueId: parsed.resolvedIssueId ?? null,
         notes: parsed.notes ?? null,
@@ -295,12 +298,18 @@ export async function deleteServiceEntry(vehicleId: string, entryId: string) {
     throw new Error("Service entry not found");
   }
 
-  // Drop the linked odometer reading with the entry, in one transaction, so
-  // a failure can't leave a reading that points at nothing.
+  // Note the file names of photos attached from the phone (receipts, before/
+  // after shots) while their rows still exist; the files go further down.
+  const photoFiles = await serviceEntryPhotoFiles(entryId);
+
+  // Drop the linked odometer reading and the photo rows with the entry, in
+  // one transaction, so a failure can't leave a reading or a photo that
+  // points at nothing.
   await prisma.$transaction([
     prisma.odometerReading.deleteMany({
       where: { sourceId: entryId, source: "service" },
     }),
+    prisma.photo.deleteMany({ where: { serviceEntryId: entryId } }),
     prisma.serviceEntry.delete({ where: { id: entryId } }),
   ]);
 
@@ -317,6 +326,8 @@ export async function deleteServiceEntry(vehicleId: string, entryId: string) {
 
   // Best-effort: remove the receipt file from disk.
   await deleteReceiptFile(entry.receiptPath);
+  // Same for the attached photos' files (never throws).
+  await deletePhotoFiles(photoFiles);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/service`);
