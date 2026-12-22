@@ -9,6 +9,11 @@ import { prisma } from "@/lib/db";
  *    orphan other people's access).
  *  - Deleting a household never deletes vehicles — householdId SetNull reverts
  *    each to its private owner.
+ *  - ONE GARAGE: a household shares every vehicle its members own. A person's
+ *    vehicles join the household when they create or join it, a vehicle added
+ *    later joins on creation, and they all revert to private when the person
+ *    leaves or is removed. There is no per-vehicle switch: "in the household"
+ *    means "everyone in it can see it".
  */
 
 export class HouseholdError extends Error {
@@ -25,6 +30,50 @@ export class HouseholdError extends Error {
     super(message);
     this.name = "HouseholdError";
   }
+}
+
+/**
+ * A database handle that may be the main client or an open transaction, so
+ * the helpers below can run inside whatever transaction the caller has.
+ */
+type Db = Pick<typeof prisma, "vehicle" | "householdMembership">;
+
+/**
+ * Put every vehicle this person owns into the household, so the other members
+ * can see them. Called when someone creates or joins a household.
+ *
+ * Until 2026-12-22 nothing did this, so a member who accepted an invite saw an
+ * empty garage: access to a shared vehicle is decided by Vehicle.householdId
+ * (see lib/access.ts) and no code ever set it.
+ *
+ * Archived vehicles are included on purpose: they stay hidden (access checks
+ * require isActive), and if one is restored it is shared like the rest.
+ */
+export async function shareVehiclesWithHousehold(
+  db: Db,
+  householdId: string,
+  userId: string,
+): Promise<void> {
+  await db.vehicle.updateMany({
+    where: { userId },
+    data: { householdId },
+  });
+}
+
+/**
+ * The household a NEW vehicle should belong to: the creator's household, or
+ * null if they are not in one. Vehicle-creating code passes this as
+ * `householdId` so a car added after joining is shared like the others.
+ */
+export async function householdIdForNewVehicle(
+  userId: string,
+  db: Db = prisma,
+): Promise<string | null> {
+  const membership = await db.householdMembership.findFirst({
+    where: { userId },
+    select: { householdId: true },
+  });
+  return membership?.householdId ?? null;
 }
 
 /** Create a household and make the creator its owner. Fails if already in one. */
@@ -47,6 +96,8 @@ export async function createHousehold(ownerUserId: string, name: string) {
     await tx.householdMembership.create({
       data: { householdId: household.id, userId: ownerUserId, role: "owner" },
     });
+    // The owner's vehicles are the household's first vehicles.
+    await shareVehiclesWithHousehold(tx, household.id, ownerUserId);
     return household;
   });
 }

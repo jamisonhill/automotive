@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { householdMemberCap } from "@/lib/entitlements";
+import { shareVehiclesWithHousehold } from "@/lib/households";
 import { hashToken, mintToken } from "@/lib/tokens";
 
 /**
@@ -149,6 +150,9 @@ export async function acceptInvite(userId: string, rawToken: string): Promise<{ 
           invitedByUserId: invite.createdByUserId,
         },
       });
+      // One garage: the new member's own vehicles join the household too, and
+      // they can now see everyone else's (see lib/households.ts).
+      await shareVehiclesWithHousehold(tx, householdId, userId);
     } else {
       // Vehicle share invite.
       const vehicleId = invite.vehicleId!;

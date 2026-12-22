@@ -5,6 +5,7 @@ import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { canAddVehicle } from "@/lib/entitlements";
 import { computeReminderStatus, REMINDER_STATUS_RANK, reminderDetail } from "@/lib/reminders";
+import { householdIdForNewVehicle } from "@/lib/households";
 
 /**
  * GET /api/v1/vehicles → the caller's garage as VehicleSummary[] (owned +
@@ -120,6 +121,8 @@ export async function POST(req: Request): Promise<Response> {
   const vehicle = await prisma.vehicle.create({
     data: {
       userId: auth.userId,
+      // If the creator is in a household, the new vehicle is shared with it.
+      householdId: await householdIdForNewVehicle(auth.userId),
       nickname: input.nickname?.trim() || null,
       year: input.year,
       make: input.make,
