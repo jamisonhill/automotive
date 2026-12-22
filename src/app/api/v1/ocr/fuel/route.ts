@@ -37,14 +37,14 @@ export async function POST(req: Request): Promise<Response> {
 
   // IP burst limit on top of the per-user monthly quota.
   const ctx = getRequestContext(req);
-  if (ctx.ip) {
-    const limit = rateLimit(`ocr:ip:${ctx.ip}`, 30, 60 * 60 * 1000);
-    if (!limit.ok) {
-      return Response.json(
-        { ok: false, message: "Too many scans. Try again shortly." },
-        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
-      );
-    }
+  // Always applied: a request with no known address shares the "unknown"
+  // bucket rather than skipping the limit (see ipRateLimitKey).
+  const limit = rateLimit(`ocr:ip:${ctx.ipKey}`, 30, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return Response.json(
+      { ok: false, message: "Too many scans. Try again shortly." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
+    );
   }
 
   // Monthly quota — the paywall trigger. Return the numbers so the client can

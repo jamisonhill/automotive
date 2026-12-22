@@ -18,7 +18,19 @@ interface Counter {
   resetAt: number; // epoch ms when this window expires
 }
 
-const store = new Map<string, Counter>();
+// The counters live on `globalThis`, not in a plain module variable.
+//
+// Why: Next.js builds server actions (the web forms) and route handlers (the
+// /api routes) as separate bundles, and each bundle gets its OWN copy of this
+// module. With a module-level Map there were quietly two limiters: 10 wrong
+// passwords through the website and 10 more through the API counted
+// separately, so every "shared budget" was really doubled. One Map hung on the
+// process-wide global object is the same Map no matter which copy of the
+// module asks for it. (lib/db.ts keeps the Prisma client the same way.)
+const globalForRateLimit = globalThis as unknown as {
+  __rateLimitStore?: Map<string, Counter>;
+};
+const store: Map<string, Counter> = (globalForRateLimit.__rateLimitStore ??= new Map());
 
 export interface RateLimitResult {
   ok: boolean;

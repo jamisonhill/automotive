@@ -440,7 +440,7 @@ function hiddenInputsOfForm(html, marker) {
  * Returns the fetch Response (redirects are NOT followed), or null when the
  * form could not be found in the page.
  */
-async function postPageForm(pagePath, cookie, marker, fields) {
+async function postPageForm(pagePath, cookie, marker, fields, ip = RUN_IP) {
   const page = await fetch(`${API}${pagePath}`, { headers: cookie ? { Cookie: cookie } : {}, redirect: "manual" });
   const html = await page.text();
   const hidden = hiddenInputsOfForm(html, marker);
@@ -450,7 +450,7 @@ async function postPageForm(pagePath, cookie, marker, fields) {
   for (const [name, value] of Object.entries(fields)) form.append(name, value);
   return fetch(`${API}${pagePath}`, {
     method: "POST",
-    headers: { ...(cookie ? { Cookie: cookie } : {}), "cf-connecting-ip": RUN_IP },
+    headers: { ...(cookie ? { Cookie: cookie } : {}), "cf-connecting-ip": ip },
     body: form,
     redirect: "manual",
   });
@@ -1104,6 +1104,68 @@ async function runChecks() {
   check("GET /me reflects consent on", (await meConsent(carol)) === true);
   expect("POST /consent/ai { granted: false }", await call("POST", "/api/v1/consent/ai", { token: carol.token, body: { granted: false } }), 200, (b) => b.ok === true && b.aiConsent === false);
   check("GET /me reflects consent off", (await meConsent(carol)) === false);
+
+  // -------------------------------------------------------------------------
+  // Web sign-in / sign-up rate limits (the forms had none)
+  // -------------------------------------------------------------------------
+  console.log("\n# web: sign-in and sign-up rate limits (form posts — no browser)");
+  {
+    // Where a form post sent us, decoded: "/login?error=Invalid email or password".
+    const landing = (response) => decodeURIComponent(new URL(response?.headers.get("location") ?? "/", API).search);
+    // A different pretend address for every attempt, so only the PER-EMAIL
+    // limit can be what stops us (and this run's own IP budget is untouched).
+    let hop = 0;
+    const freshIp = () => `10.99.${randomBytes(1)[0]}.${(hop += 1)}`;
+
+    // Sign-in: 10 guesses per 15 minutes for one email, then "Too many attempts".
+    const victim = `acct-ratelimit-${RUN}@example.com`; // no such account — the limit must not care
+    const signInResults = [];
+    for (let attempt = 1; attempt <= 11; attempt += 1) {
+      const response = await postPageForm("/login", null, 'name="password"', { email: victim, password: `wrong-${attempt}` }, freshIp());
+      signInResults.push(landing(response));
+    }
+    check(
+      "web sign-in: the first 10 wrong guesses for one email get the generic error",
+      signInResults.slice(0, 10).every((where) => where.includes("Invalid email or password")),
+      JSON.stringify(signInResults.slice(0, 10)),
+    );
+    check("web sign-in: the 11th guess for that email is rate-limited, even from a new IP", signInResults[10].includes("Too many attempts"), signInResults[10]);
+    expect(
+      "the web and mobile sign-ins share the per-email budget: the API now answers 429 for that email",
+      await call("POST", "/api/v1/auth/login", { body: { email: victim, password: "wrong-again" } }),
+      429,
+      (b) => b.ok === false,
+    );
+
+    // Sign-up: 5 attempts an hour for one email. The first creates the account,
+    // the next four say "already exists", the sixth is limited.
+    const newcomer = `acct-signuplimit-${RUN}@example.com`;
+    const signUpResults = [];
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      const response = await postPageForm("/signup", null, 'name="confirmPassword"', { email: newcomer, password: PASSWORD, confirmPassword: PASSWORD }, freshIp());
+      signUpResults.push(response ? `${response.headers.get("location")}` : "form not found");
+    }
+    check(
+      "web sign-up: attempts 2-5 for one email reach the action (\"already exists\")",
+      signUpResults.slice(1, 5).every((where) => decodeURIComponent(where).includes("already exists")),
+      JSON.stringify(signUpResults),
+    );
+    check("web sign-up: the 6th attempt for that email is rate-limited", decodeURIComponent(signUpResults[5]).includes("Too many attempts"), signUpResults[5]);
+
+    // Sign-up per IP: shares the mobile route's 10-an-hour budget. Use it up
+    // through the API from one address, then the web form from that address
+    // is refused before it creates anything.
+    const crowdedIp = `10.98.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      // Invalid bodies: the per-IP limit is counted before the body is read.
+      await fetch(`${API}/api/v1/auth/signup`, { method: "POST", headers: { "cf-connecting-ip": crowdedIp, "Content-Type": "application/json" }, body: "{" });
+    }
+    const blocked = await postPageForm("/signup", null, 'name="confirmPassword"', { email: `acct-ipblocked-${RUN}@example.com`, password: PASSWORD, confirmPassword: PASSWORD }, crowdedIp);
+    check("web sign-up: refused once that IP has used its 10 sign-ups for the hour", decodeURIComponent(blocked?.headers.get("location") ?? "").includes("Too many attempts"), `${blocked?.headers.get("location")}`);
+    if (hasDatabase) {
+      check("side effect: the IP-limited sign-up created no account", count("User", `email = ${literal(`acct-ipblocked-${RUN}@example.com`)}`) === 0);
+    }
+  }
 
   // -------------------------------------------------------------------------
   // Web flows, driven without a browser

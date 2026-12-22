@@ -63,7 +63,8 @@ function skip(name, reason) {
  * response is JSON, else the raw text (the "no access" 404 is plain text).
  */
 async function call(method, path, { token, body, rawBody, ip = RUN_IP } = {}) {
-  const headers = { "cf-connecting-ip": ip };
+  // `ip: null` sends no address header at all (to test that case).
+  const headers = ip ? { "cf-connecting-ip": ip } : {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined || rawBody !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API}${path}`, {
@@ -248,6 +249,71 @@ async function main() {
     }
     expect401("an unknown refresh token is refused", await refresh("not-a-real-refresh-token"));
     check("the original access token is unaffected by all of the above", (await call("GET", "/api/v1/me", { token: owner.token })).status === 200);
+  }
+
+  // ---------------------------------------------------------------------
+  // Sign-in: timing and rate limits.
+  // ---------------------------------------------------------------------
+  console.log("\n# sign-in (timing, per-email limit, missing IP header)");
+  {
+    const randomIp = () => `10.77.${randomBytes(1)[0]}.${randomBytes(1)[0]}`;
+    const login = (email, password, ip) => call("POST", "/api/v1/auth/login", { body: { email, password }, ip });
+
+    // Timing: "no such email" must take about as long as "wrong password".
+    // Both should cost one bcrypt comparison (a few hundred ms). Before the
+    // fix the unknown-email path skipped it and answered in a few ms, which
+    // let anyone find registered emails with a stopwatch.
+    const timed = async (email) => {
+      const started = performance.now();
+      const result = await login(email, "definitely-not-the-password", randomIp());
+      return { ms: performance.now() - started, status: result.status };
+    };
+    const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+    await timed(stranger.email); // warm-up: the first call may include compile time on a dev server
+    const known = [];
+    const unknown = [];
+    for (let round = 0; round < 3; round += 1) {
+      known.push(await timed(stranger.email));
+      unknown.push(await timed(`nobody-${Date.now()}-${round}@example.com`));
+    }
+    const knownMs = median(known.map((t) => t.ms));
+    const unknownMs = median(unknown.map((t) => t.ms));
+    check("wrong password and unknown email both answer 401", [...known, ...unknown].every((t) => t.status === 401));
+    check(
+      "unknown email takes about as long as a wrong password (no timing leak)",
+      unknownMs > 0.6 * knownMs && unknownMs < 1.67 * knownMs && unknownMs > 30,
+      `known ${knownMs.toFixed(0)} ms, unknown ${unknownMs.toFixed(0)} ms`,
+    );
+
+    // Per-email limit: 10 attempts per 15 minutes, no matter how many IPs.
+    const target = `limit-target-${Date.now()}@example.com`;
+    const statuses = [];
+    for (let attempt = 1; attempt <= 10; attempt += 1) statuses.push((await login(target, `guess-${attempt}`, randomIp())).status);
+    check("10 wrong guesses for one email from 10 different IPs are each answered 401", statuses.every((status) => status === 401), statuses.join(","));
+    const eleventh = await fetch(`${API}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "cf-connecting-ip": randomIp() },
+      body: JSON.stringify({ email: target, password: "guess-11" }),
+    });
+    check(
+      "the 11th guess for that email is 429 with a Retry-After header, even from a new IP",
+      eleventh.status === 429 && Number(eleventh.headers.get("retry-after")) > 0,
+      `status ${eleventh.status} retry-after ${eleventh.headers.get("retry-after")}`,
+    );
+    expect("another email is not affected by that limit", await login(owner.email, PASSWORD, randomIp()), 200, (b) => b.ok === true);
+
+    // No client-IP header at all: the request must still be limited (it used
+    // to skip the limiter). 20 an hour for sign-in, so by the 21st request a
+    // 429 must have appeared. Bodies are invalid on purpose — the IP limit is
+    // counted before the body is read, so this costs no password hashing.
+    // (If this server process already saw such requests in the last hour the
+    // 429 simply comes sooner.)
+    let limitedAt = 0;
+    for (let attempt = 1; attempt <= 21 && !limitedAt; attempt += 1) {
+      const reply = await call("POST", "/api/v1/auth/login", { rawBody: "{", ip: null });
+      if (reply.status === 429) limitedAt = attempt;
+    }
+    check("requests with no client-IP header are still rate-limited", limitedAt > 0, "no 429 within 21 requests");
   }
 
   // ---------------------------------------------------------------------

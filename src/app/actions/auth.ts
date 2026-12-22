@@ -7,10 +7,12 @@ import { redirect } from "next/navigation";
 import bcrypt from "bcryptjs";
 import { Prisma } from "@prisma/client";
 
+import { checkPasswordInConstantTime } from "@/lib/account";
 import { prisma } from "@/lib/db";
 import { sendVerificationEmail } from "@/lib/auth/email-verification";
 import { requestPasswordReset } from "@/lib/auth/password-reset";
 import { rateLimit } from "@/lib/rate-limit";
+import { clientIpFromHeaders, ipRateLimitKey } from "@/lib/request-context";
 import {
   clearSessionCookie,
   setSessionCookie,
@@ -50,6 +52,24 @@ import {
 
 const BCRYPT_COST = 12;
 
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+const TOO_MANY = encodeURIComponent("Too many attempts. Try again later.");
+
+/**
+ * The per-IP part of a rate-limit key for the current request. Never empty:
+ * a request with no known address shares the "unknown" bucket instead of
+ * escaping the limit (see lib/request-context.ts).
+ */
+async function currentIpKey(): Promise<string> {
+  return ipRateLimitKey(clientIpFromHeaders(await headers()));
+}
+
+/** Hash an email for a rate-limit key, so the limiter never holds real addresses. */
+function emailKeyFor(email: string): string {
+  return createHash("sha256").update(email).digest("hex");
+}
+
 // -----------------------------------------------------------------------------
 // signUp
 // -----------------------------------------------------------------------------
@@ -63,6 +83,18 @@ export async function signUp(formData: FormData) {
   }
 
   const { email, password } = parsed.data;
+
+  // Rate limits, checked BEFORE the expensive password hash below. Without
+  // them this form could be used to create accounts in bulk, to burn CPU
+  // (each bcrypt hash is ~250 ms), or to test long lists of emails for "is
+  // this one registered?". Same keys and numbers as the mobile signup route
+  // (10 an hour per IP) so both front ends share one budget, plus 5 an hour
+  // for any single email address.
+  const ipLimit = rateLimit(`signup:ip:${await currentIpKey()}`, 10, ONE_HOUR_MS);
+  if (!ipLimit.ok) redirect(`/signup?error=${TOO_MANY}`);
+  const emailLimit = rateLimit(`signup:email:${emailKeyFor(email)}`, 5, ONE_HOUR_MS);
+  if (!emailLimit.ok) redirect(`/signup?error=${TOO_MANY}`);
+
   const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
 
   let userId: string;
@@ -116,16 +148,10 @@ export async function signUp(formData: FormData) {
 // can't tell a throttled request from a sent one.
 // -----------------------------------------------------------------------------
 export async function requestPasswordResetAction(formData: FormData) {
-  const ONE_HOUR_MS = 60 * 60 * 1000;
-
-  // Same header order as lib/request-context.ts: behind Cloudflare the real
-  // client address is in cf-connecting-ip. May be null in local dev.
+  // Behind Cloudflare the real client address is in cf-connecting-ip (see
+  // lib/request-context.ts). May be null; the limiter key below never is.
   const requestHeaders = await headers();
-  const clientIp =
-    requestHeaders.get("cf-connecting-ip") ??
-    requestHeaders.get("x-real-ip") ??
-    requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    null;
+  const clientIp = clientIpFromHeaders(requestHeaders);
 
   const parsed = requestPasswordResetSchema.safeParse(
     formDataToObject(formData),
@@ -135,15 +161,12 @@ export async function requestPasswordResetAction(formData: FormData) {
   const done = "/login?reset=requested";
   if (!parsed.success) redirect(done);
 
-  if (clientIp) {
-    const ipLimit = rateLimit(`pwreset:req:ip:${clientIp}`, 10, ONE_HOUR_MS);
-    if (!ipLimit.ok) redirect(done);
-  }
+  const ipLimit = rateLimit(`pwreset:req:ip:${ipRateLimitKey(clientIp)}`, 10, ONE_HOUR_MS);
+  if (!ipLimit.ok) redirect(done);
 
   // Hash the email for the limiter key so the in-memory limiter never holds
   // a list of real addresses.
-  const emailKey = createHash("sha256").update(parsed.data.email).digest("hex");
-  const emailLimit = rateLimit(`pwreset:req:email:${emailKey}`, 3, ONE_HOUR_MS);
+  const emailLimit = rateLimit(`pwreset:req:email:${emailKeyFor(parsed.data.email)}`, 3, ONE_HOUR_MS);
   if (!emailLimit.ok) redirect(done);
 
   try {
@@ -173,22 +196,30 @@ export async function signIn(formData: FormData) {
   // the login form can't be used to probe which emails are registered.
   const GENERIC = encodeURIComponent("Invalid email or password");
 
+  // Rate limits — the web form had none, so passwords could be guessed here
+  // as fast as the server could answer. Same keys and numbers as the mobile
+  // login route (api/v1/auth/login), so the two share one budget:
+  //   - 20 attempts an hour per client IP
+  //   - 10 attempts per 15 minutes per email (works even if the attacker
+  //     spreads the guesses over many IPs)
+  // Counted for every attempt, whether or not the account exists, so being
+  // limited says nothing about which emails are registered.
+  const ipLimit = rateLimit(`login:ip:${await currentIpKey()}`, 20, ONE_HOUR_MS);
+  if (!ipLimit.ok) redirect(`/login?error=${TOO_MANY}`);
+  const emailLimit = rateLimit(`login:email:${emailKeyFor(email)}`, 10, FIFTEEN_MINUTES_MS);
+  if (!emailLimit.ok) redirect(`/login?error=${TOO_MANY}`);
+
   const user = await prisma.user.findUnique({
     where: { email },
     select: { id: true, passwordHash: true, sessionEpoch: true },
   });
 
-  // Hash a dummy value when the user doesn't exist to keep response time
-  // roughly constant — otherwise an attacker can time the difference between
-  // "lookup failed (fast)" and "lookup hit + bcrypt compare (slow)" to
-  // enumerate accounts. Constant-time is overkill but cheap to add.
-  if (!user) {
-    await bcrypt.compare(password, "$2a$12$invalidinvalidinvalidinvalidinvali");
-    redirect(`/login?error=${GENERIC}`);
-  }
-
-  const ok = await bcrypt.compare(password, user.passwordHash);
-  if (!ok) {
+  // Always run one full-cost bcrypt comparison, against a real dummy hash
+  // when the account doesn't exist, so the response time is the same either
+  // way. Otherwise an attacker can time "lookup failed (fast)" against
+  // "lookup hit + bcrypt compare (slow)" to learn which emails have accounts.
+  const ok = await checkPasswordInConstantTime(password, user?.passwordHash);
+  if (!user || !ok) {
     redirect(`/login?error=${GENERIC}`);
   }
 
