@@ -7,8 +7,8 @@ import { apiAuth } from "@/lib/api-auth";
  * POST /api/v1/auth/verify-email/resend
  *
  * Resend the verification email to the CURRENT user's address. Requires a
- * session (NOT in the proxy allowlist), so the user id comes from the trusted
- * x-user-id header the proxy sets after verifying the cookie. No-op if already
+ * session (NOT in the proxy allowlist), and the user id comes from the verified
+ * session cookie or Bearer token (apiAuth). No-op if already
  * verified. Rate-limited per user so it can't be used to spam an inbox.
  */
 export async function POST(req: Request): Promise<Response> {

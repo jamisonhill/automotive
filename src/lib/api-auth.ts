@@ -6,8 +6,7 @@ import { verifyAccessToken } from "@/lib/mobile-auth";
 /**
  * Dual-credential auth for /api/v1 routes. One set of endpoints serves both:
  *  - MOBILE: `Authorization: Bearer <accessToken>` → verified statelessly + epoch.
- *  - WEB: the httpOnly session cookie (via getSession), or the x-user-id header
- *    the proxy sets after verifying that cookie.
+ *  - WEB: the httpOnly session cookie, verified here via getSession.
  *
  * Returns the userId on success, or a 401 Response the route returns directly:
  *
@@ -29,11 +28,9 @@ export async function apiAuth(): Promise<{ userId: string } | Response> {
     return unauthorized(); // a Bearer was presented but is bad — don't fall through
   }
 
-  // Web: proxy-set header (fast path) …
-  const fromHeader = h.get("x-user-id");
-  if (fromHeader) return { userId: fromHeader };
-
-  // … or verify the cookie directly.
+  // Web: verify the session cookie. Never trust an `x-user-id` request header
+  // here: the proxy that strips client-supplied copies does not run on every
+  // path, so a caller could set it and act as any user.
   const session = await getSession();
   if (session) return { userId: session.userId };
 

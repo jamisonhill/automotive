@@ -146,6 +146,27 @@ async function main() {
   check("signup returns access tokens for two users", Boolean(owner.token && stranger.token));
 
   // ---------------------------------------------------------------------
+  // Identity never comes from a request header.
+  // The proxy that strips a client-sent `x-user-id` does not run on paths that
+  // look like static files (anything ending .png, .jpg, …), so these requests
+  // reach the app with the header intact. With no cookie or token they must be
+  // treated as signed out, not as the user named in the header.
+  // ---------------------------------------------------------------------
+  if (owner.userId) {
+    const spoofed = { "x-user-id": owner.userId };
+    const apiReply = await fetch(`${API}/api/v1/vehicles/x.png`, { headers: spoofed });
+    check("spoofed x-user-id on an API path the proxy skips -> 401", apiReply.status === 401, `status ${apiReply.status}`);
+    const pageReply = await fetch(`${API}/vehicles/x.png`, { headers: spoofed, redirect: "manual" });
+    check(
+      "spoofed x-user-id on a page path the proxy skips -> redirect to /login",
+      pageReply.status === 307 && (pageReply.headers.get("location") ?? "").includes("/login"),
+      `status ${pageReply.status} location ${pageReply.headers.get("location")}`,
+    );
+  } else {
+    skip("spoofed x-user-id checks", "signup did not return a user id");
+  }
+
+  // ---------------------------------------------------------------------
   // Vehicle + baseline mileage
   // ---------------------------------------------------------------------
   const created = expect(
