@@ -8,14 +8,27 @@ import { PageHeader } from "@/components/page-header";
 import { Sparkline } from "@/components/sparkline";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
-import { summarize } from "@/lib/fuel";
+import { computeTrips, fuelSummary, sortFuelRows } from "@/lib/fuel-core";
 
 /*
  * Fuel page — entry point for everything fuel-related on a single vehicle.
  *
  * Layout:
  *   - Stats grid: lifetime MPG, last MPG, $/mile, total spent
- *   - Sparkline: MPG over time (uses tripMpg from each entry)
+ *   - Sparkline: MPG over time
+ *
+ * Every number comes from the shared math in src/lib/fuel-core.ts — the same
+ * functions behind the phone's Insights tab and the web analytics page — and
+ * is computed from the raw fill-ups on each load, so the header, the list and
+ * the chart always agree (and rows saved under older MPG rules show the
+ * corrected value without waiting to be re-saved).
+ *   - Lifetime MPG = measured miles / measured gallons (not an average of
+ *     per-fill MPGs).
+ *   - $ / mile     = cost of the fuel burned over measured full-to-full trips
+ *                    / those trips' miles. The first fill-up's cost is not
+ *                    counted: that fuel was burned before tracking started.
+ *   - Total spent  = every fill-up, measured or not.
+ *
  *   - List of recent fills, tap to edit
  *   - "+" CTA to add a new fill-up
  */
@@ -38,12 +51,20 @@ export default async function FuelPage({
     orderBy: { filledAt: "desc" },
   });
 
-  const stats = summarize(entries);
+  const stats = fuelSummary(entries);
 
-  // Sparkline data: only entries with valid MPG, plotted by date.
-  const sparklineData = entries
-    .filter((e) => e.tripMpg != null)
-    .map((e) => ({ x: e.filledAt.getTime(), y: e.tripMpg as number }));
+  // Each fill-up's MPG, worked out from the raw entries (oldest first).
+  const oldestFirst = sortFuelRows(entries);
+  const trips = computeTrips(oldestFirst);
+  const mpgById = new Map<string, number | null>(
+    oldestFirst.map((entry, index) => [entry.id, trips[index].tripMpg])
+  );
+
+  // Sparkline data: only entries with a measured MPG, plotted by date.
+  const sparklineData = oldestFirst.flatMap((entry) => {
+    const mpg = mpgById.get(entry.id);
+    return mpg != null ? [{ x: entry.filledAt.getTime(), y: mpg }] : [];
+  });
 
   return (
     <main className="mx-auto max-w-md px-4 py-4">
@@ -66,8 +87,8 @@ export default async function FuelPage({
       <div className="mb-4 grid grid-cols-2 gap-2">
         <StatCard
           label="Lifetime MPG"
-          value={fmtMpg(stats.lifetimeMpg)}
-          subtitle={`${stats.fillCount} fill${stats.fillCount === 1 ? "" : "s"}`}
+          value={fmtMpg(stats.avgMpg)}
+          subtitle={`${stats.fillupCount} fill${stats.fillupCount === 1 ? "" : "s"}`}
         />
         <StatCard
           label="Last MPG"
@@ -83,7 +104,11 @@ export default async function FuelPage({
               ? `$${stats.costPerMile.toFixed(3)}`
               : "—"
           }
-          subtitle={stats.totalMiles ? `over ${fmtNum(stats.totalMiles)} mi` : "—"}
+          subtitle={
+            stats.pricedMiles > 0
+              ? `over ${fmtNum(stats.pricedMiles)} measured mi`
+              : "needs two full fills"
+          }
         />
         <StatCard
           label="Total spent"
@@ -134,8 +159,8 @@ export default async function FuelPage({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-baseline justify-between gap-2">
                     <p className="font-semibold text-fg-primary">
-                      {e.tripMpg != null
-                        ? `${e.tripMpg.toFixed(1)} mpg`
+                      {mpgById.get(e.id) != null
+                        ? `${(mpgById.get(e.id) as number).toFixed(1)} mpg`
                         : e.partialFill
                           ? "Partial"
                           : e.missedFill
@@ -180,7 +205,7 @@ function StatCard({
 }: {
   label: string;
   value: string;
-  subtitle?: string;
+  subtitle?: React.ReactNode;
 }) {
   return (
     <Card className="p-3">
