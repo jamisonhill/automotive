@@ -15,11 +15,11 @@
  */
 export const PRIVACY_MARKDOWN = `# Domelight — Privacy Policy
 
-**Last updated: December 20, 2026**
+**Last updated: December 22, 2026**
 
 ## Who we are
 
-Domelight is a vehicle record-keeping app for iPhone and iPad, with a website at domelight.obedworks.com. It is made and operated by Obed Works LLC, a North Carolina limited liability company ("Obed Works", "we", "us"). You can reach us at servant@obedworks.com.
+Domelight is a vehicle record-keeping app for iPhone, with a website at domelight.obedworks.com. It is made and operated by Obed Works LLC, a North Carolina limited liability company ("Obed Works", "we", "us"). You can reach us at servant@obedworks.com.
 
 ## The short version
 
@@ -33,10 +33,10 @@ Domelight is a vehicle record-keeping app for iPhone and iPad, with a website at
 - **What you enter:** your vehicles, fuel fill-ups, service records, odometer readings, tire and condition details, reminders, issues, and any notes you add.
 - **Photos:** vehicle, receipt and fuel-pump photos you choose to add or scan.
 - **Settings:** your choices about notifications and AI scanning, and when you made them.
-- **Notifications:** if you turn on push notifications in the iPhone app, a token that lets us deliver them to your device.
-- **Purchases:** whether you have an active Pro plan. Apple handles payment; we never receive or store your card details.
-- **Technical logs:** basic records of requests to our servers, such as IP address, time and the page or action requested. We use them to keep the service secure and working.
-- **Feedback:** if you send us feedback from the app, what you write and your email address if you choose to include it.
+- **Notifications:** reminder notifications on your iPhone are scheduled by the app on the device itself. We don't collect a notification token.
+- **Purchases:** if you buy Domelight Pro, a record of the purchase from Apple: its transaction identifier, which plan it is, and the dates it was bought, renews, ends or was refunded. Apple handles payment; we never receive or store your card details.
+- **Technical logs:** basic records of requests to our servers, such as IP address, time and the page or action requested. We use them to keep the service secure and working. When you ask for a password reset, we keep the IP address and browser details of that request with it for a short time, for security.
+- **Support:** if you write to us for help, your message and your email address.
 
 ## How we use it
 
@@ -45,6 +45,8 @@ To provide the service: to store and show your records, work out fuel economy an
 ## Sharing with a household
 
 If you invite people to a household, they can see the vehicles and history you share with them, and depending on the role you give them they can add or change records. Nobody else using Domelight can see your data.
+
+When you join a household, the vehicles you own are shared with its members until you leave. Records and photos you add to a vehicle that someone else shares with you belong to that vehicle, and stay with it if you later delete your account.
 
 ## AI scanning
 
@@ -61,7 +63,7 @@ We share data only with the companies below, and only so they can provide their 
 - **Backblaze** stores encrypted backup copies. The backups are encrypted before they leave our equipment.
 - **Resend** delivers emails such as password resets, email verification and reminder emails.
 - **Anthropic** reads photos you choose to scan, as described above.
-- **Apple** processes Pro purchases and delivers push notifications to your iPhone.
+- **Apple** processes Pro purchases.
 
 We may also disclose information if the law requires it, or to protect the rights and safety of our users and of Obed Works.
 
@@ -76,7 +78,7 @@ We keep your data for as long as your account is open. When you delete your acco
 - **Export your data.** You can download everything you've entered, including photos, at any time and at no cost: in Settings in the iPhone app, or on the Account page on the website.
 - **Delete your account.** In Settings in the iPhone app, or on the Account page on the website. Deletion is permanent.
 - **AI scanning.** Turn it on or off in Settings in the iPhone app, or on the Account page on the website.
-- **Notifications.** Choose which reminders we send in the same places. Push notifications can also be turned off in your iPhone's settings.
+- **Notifications.** Choose reminder emails in the same places. Notifications on your iPhone can be turned off in the app's Settings or in your iPhone's settings.
 
 Depending on where you live, including the European Economic Area, the United Kingdom and California, you may have legal rights to access, correct, delete and receive a copy of your personal data, and to object to or restrict certain uses of it. The export and delete tools above cover most of these directly. For anything else, or if you have a concern, write to servant@obedworks.com. You also have the right to complain to your local data protection authority.
 
