@@ -326,8 +326,8 @@ function insertFixtureVehicle(userId, files) {
       partCondition: "new", supplier: "Dealer", warrantyMonths: 12, warrantyMiles: 12000, partsCost: 32.5,
       laborCost: 0, totalCost: 32.5, diy: true, shopName: null, symptoms: null, diagnosis: null,
       notes: "5W-30, 5.5 qt", receiptPath: files.receiptName, oilType: "synthetic", oilViscosity: "5W-30",
-      oilFilterPart: "90915-YZZD3", resolvedIssueId: null, createdAt: utc("2021-04-01T11:00:00Z"),
-      updatedAt: utc("2021-04-01T11:00:00Z"),
+      oilFilterPart: "90915-YZZD3", oilQuarts: 5.5, clientId: "fixed-phone-retry-token", resolvedIssueId: null,
+      createdAt: utc("2021-04-01T11:00:00Z"), updatedAt: utc("2021-04-01T11:00:00Z"),
     }),
     insertStatement("ServiceEntry", {
       id: `fx${RUN}svc2`, vehicleId, category: "repair", serviceType: "custom", customLabel: "Replace \"clock spring\"",
@@ -761,6 +761,15 @@ async function runChecks() {
       if (fixtureCar) {
         const fixture = data.vehicles.find((v) => v.id === fixtureCar);
         const receiptEntry = fixture?.serviceEntries?.find((s) => s.receiptFile);
+        // The part and oil details travel with the entry; the phone's retry
+        // token (clientId) does not — the "leaked" check above covers that.
+        check(
+          "export: data.json service entry carries the part and oil details, including oilQuarts",
+          receiptEntry?.partBrand === "Toyota" && receiptEntry?.partNumber === "90915-YZZD3" && receiptEntry?.oilType === "synthetic" &&
+            receiptEntry?.oilViscosity === "5W-30" && receiptEntry?.oilFilterPart === "90915-YZZD3" && receiptEntry?.oilQuarts === 5.5 &&
+            !("clientId" in receiptEntry),
+          JSON.stringify(receiptEntry),
+        );
         check(
           "export: receipt bytes equal the stored receipt",
           Boolean(receiptEntry) &&

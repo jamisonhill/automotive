@@ -376,6 +376,17 @@ model OcrUsage {
 // processed." This is the Postgres-free stand-in: the FULL SubscriptionEvent
 // design (raw jsonb payload for forensics + reconciliation) needs Postgres and
 // lands in Phase 6 (research/05 B.2). We store only what SQLite handles.
+//
+// RevenueCat was never switched on. The table is now ALSO the ledger for
+// App Store Server Notifications (/api/webhooks/app-store), with no change to
+// its columns. For those rows (lib/app-store/notifications.ts):
+//   provider        = 'app_store'
+//   providerEventId = Apple's notificationUUID (a retry carries the same one)
+//   type            = Apple's notificationType, e.g. 'DID_RENEW'
+//   appUserId       = the purchase's originalTransactionId. Apple doesn't know
+//                     our user IDs; this is the ID it knows the purchase by.
+//   receivedAt      = when the notification reached us
+//   processedAt     = when we finished acting on it (null = started, not finished)
 // -----------------------------------------------------------------------------
 model WebhookEvent {
   id              String    @id @default(cuid())
@@ -441,13 +452,21 @@ model ServiceEntry {
   oilType       String? // 'conventional', 'synthetic', 'high-mileage', 'blend'
   oilViscosity  String? // '5W-30', '0W-20', etc.
   oilFilterPart String?
+  oilQuarts     Float? // how much oil went in, in US quarts
 
   // Optional link from a repair back to the issue/diagnostic that prompted it
   resolvedIssueId String?
 
+  // Offline-queue idempotency (same idea as FuelEntry.clientId): the phone
+  // sends its own id for the entry, so a retried upload after a lost reply
+  // collides on the unique rule below instead of creating a second entry.
+  // Null for entries made on the web. Internal: never exported.
+  clientId String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([vehicleId, clientId])
   @@index([vehicleId, performedAt])
   @@index([vehicleId, serviceType])
   @@index([vehicleId, category])

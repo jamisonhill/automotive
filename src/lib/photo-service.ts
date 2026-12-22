@@ -237,9 +237,23 @@ export async function deletePhoto(actorId: string, photoId: string) {
     where: { id: photoId },
     select: { storageKey: true, thumbKey: true },
   });
+  await deletePhotoFiles([photo]);
+}
 
+/**
+ * Delete the stored files (full image and thumbnail) of photos whose database
+ * rows are ALREADY gone. Never throws: a file that can't be removed is logged
+ * and skipped, because the person's delete has already succeeded.
+ *
+ * Also used when a whole service entry is deleted: its photo rows go with it,
+ * and without this their files would stay on the server forever (see
+ * serviceEntryPhotoFiles below).
+ */
+export async function deletePhotoFiles(
+  photos: { storageKey: string; thumbKey: string | null }[],
+): Promise<void> {
   const store = storage("photos");
-  for (const key of [photo.storageKey, photo.thumbKey]) {
+  for (const key of photos.flatMap((photo) => [photo.storageKey, photo.thumbKey])) {
     if (!key) continue;
     // Defense in depth: never let a tampered database value walk out of the
     // storage folder ("../../something"). Same guard as account deletion.
@@ -259,6 +273,28 @@ export async function deletePhoto(actorId: string, photoId: string) {
       console.error("[photos] could not delete a photo file:", error);
     }
   }
+}
+
+/**
+ * The stored files of every photo attached to a service entry. Read this
+ * BEFORE deleting the entry (afterwards the rows, and with them the file
+ * names, are gone), delete the entry and its photo rows, then hand the result
+ * to deletePhotoFiles().
+ *
+ * No access check here: the caller has already checked the person may delete
+ * the entry.
+ *
+ * What could go wrong: a photo uploaded to the entry in the instant between
+ * this read and the delete loses its row but keeps its file. That needs an
+ * upload and a delete of the same entry in the same few milliseconds.
+ */
+export async function serviceEntryPhotoFiles(
+  serviceEntryId: string,
+): Promise<{ storageKey: string; thumbKey: string | null }[]> {
+  return prisma.photo.findMany({
+    where: { serviceEntryId },
+    select: { storageKey: true, thumbKey: true },
+  });
 }
 
 async function requirePhotoAccess(

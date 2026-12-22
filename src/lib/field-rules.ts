@@ -31,6 +31,8 @@ export const LIMITS = {
   maxOctane: 120,
   /** Largest dollar amount on one service entry. */
   maxServiceCost: 1_000_000,
+  /** Most oil one oil change can take, in quarts. A big diesel pickup holds about 15. */
+  maxOilQuarts: 50,
   /** How far in the future a date may be: one day, to allow for time zones and clock drift. */
   maxFutureMs: 24 * 60 * 60 * 1000,
 } as const;
@@ -60,6 +62,17 @@ export const octaneRule = (base: z.ZodNumber) => base.int().min(LIMITS.minOctane
 
 /** A service cost: $0 is allowed (warranty work, free inspection), at most $1,000,000. */
 export const serviceCostRule = (base: z.ZodNumber) => base.min(0).max(LIMITS.maxServiceCost);
+
+/** Quarts of oil added at an oil change: more than 0 (leave it blank if unknown), at most 50. */
+export const oilQuartsRule = (base: z.ZodNumber) => base.positive().max(LIMITS.maxOilQuarts);
+
+/**
+ * The oil types the web form offers. The phone API accepts exactly these too,
+ * so an entry saved from the phone always shows correctly in the web form's
+ * drop-down.
+ */
+export const OIL_TYPES = ["conventional", "synthetic", "high-mileage", "blend"] as const;
+export type OilType = (typeof OIL_TYPES)[number];
 
 // -----------------------------------------------------------------------------
 // Dates

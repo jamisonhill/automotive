@@ -7,6 +7,8 @@ import {
   LIMITS,
   octaneRule,
   odometerRule,
+  OIL_TYPES,
+  oilQuartsRule,
   pricePerGallonRule,
   serviceCostRule,
 } from "./field-rules";
@@ -278,10 +280,15 @@ export const serviceSchema = z
     // Oil-change specific
     oilType: z.preprocess(
       blankToUndef,
-      z.enum(["conventional", "synthetic", "high-mileage", "blend"]).optional()
+      z.enum(OIL_TYPES).optional()
     ),
     oilViscosity: optStr,
     oilFilterPart: optStr,
+    // Quarts of oil added. Blank = unknown; otherwise more than 0, at most 50.
+    oilQuarts: z.preprocess(
+      blankToUndef,
+      oilQuartsRule(z.coerce.number()).optional()
+    ),
 
     // Optional link from a repair back to the issue/diagnostic that prompted it
     resolvedIssueId: optStr,

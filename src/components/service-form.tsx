@@ -57,6 +57,7 @@ type ServiceDefaults = {
   oilType?: "conventional" | "synthetic" | "high-mileage" | "blend" | null;
   oilViscosity?: string | null;
   oilFilterPart?: string | null;
+  oilQuarts?: number | null;
 
   notes?: string | null;
   receiptPath?: string | null;
@@ -440,6 +441,15 @@ export function ServiceForm({
               />
             </Field>
           </div>
+          {/* How much oil went in. Same plain decimal input as the cost
+              fields; the server checks the range (more than 0, at most 50). */}
+          <Field label="Oil added (quarts)" hint="e.g., 4.5">
+            <Input
+              name="oilQuarts"
+              inputMode="decimal"
+              defaultValue={defaults?.oilQuarts ?? ""}
+            />
+          </Field>
         </Section>
       )}
 
