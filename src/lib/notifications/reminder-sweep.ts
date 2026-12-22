@@ -273,6 +273,17 @@ async function claim(row: {
   body: string;
   deepLink: string;
 }): Promise<boolean> {
+  // Look first. The create below would also refuse a repeat (the unique
+  // index), but Prisma prints every refused write as an error, and with the
+  // sweep running every 15 minutes that filled the server log with "errors"
+  // that were really just "already told". The catch stays as the safety net
+  // for two sweeps running at the same moment.
+  const already = await prisma.notificationLog.findFirst({
+    where: { userId: row.userId, dedupeKey: row.dedupeKey, channel: "email" },
+    select: { id: true },
+  });
+  if (already) return false;
+
   try {
     await prisma.notificationLog.create({ data: { ...row, channel: "email" } });
     return true;
