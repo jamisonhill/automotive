@@ -185,10 +185,11 @@ async function main() {
 
   // ---------------------------------------------------------------------
   // Identity never comes from a request header.
-  // The proxy that strips a client-sent `x-user-id` does not run on paths that
-  // look like static files (anything ending .png, .jpg, …), so these requests
-  // reach the app with the header intact. With no cookie or token they must be
-  // treated as signed out, not as the user named in the header.
+  // A request that names a user in an `x-user-id` header, with no cookie or
+  // token, must be treated as signed out, not as that user. (These paths end
+  // in .png because the proxy used to skip anything that looked like a static
+  // file, so the header reached the app untouched; the app must not trust it
+  // either way.)
   // ---------------------------------------------------------------------
   if (owner.userId) {
     const spoofed = { "x-user-id": owner.userId };
@@ -202,6 +203,59 @@ async function main() {
     );
   } else {
     skip("spoofed x-user-id checks", "signup did not return a user id");
+  }
+
+  // ---------------------------------------------------------------------
+  // The proxy's session gate runs on app routes even when the URL ends like
+  // an image; only the real static files (public/icons, the manifest) skip it.
+  // ---------------------------------------------------------------------
+  console.log("\n# proxy: which paths skip the session gate");
+  {
+    const get = (path, headers = {}) => fetch(`${API}${path}`, { headers, redirect: "manual" });
+    const toLogin = (reply) => reply.status === 307 && new URL(reply.headers.get("location") ?? "", API).pathname === "/login";
+    for (const path of ["/vehicles/x.png", "/api/photos/0123456789abcdef-01234567.jpg", "/vehicles/icon.svg", "/account/x.ico"]) {
+      const reply = await get(path);
+      check(`signed out: GET ${path} redirects to /login`, toLogin(reply), `status ${reply.status} location ${reply.headers.get("location")}`);
+    }
+    // Proof that it is the PROXY answering (not just the page protecting
+    // itself): only the proxy clears a bad session cookie as it redirects.
+    for (const path of ["/vehicles/x.png", "/api/photos/0123456789abcdef-01234567.jpg"]) {
+      const reply = await get(path, { Cookie: "auto_session=not-a-real-session" });
+      check(
+        `bad session cookie on ${path}: the proxy redirects and clears the cookie`,
+        toLogin(reply) && /auto_session=;/.test(reply.headers.get("set-cookie") ?? ""),
+        `status ${reply.status} set-cookie ${reply.headers.get("set-cookie")}`,
+      );
+    }
+    const iconPng = await get("/icons/icon-192.png");
+    check("signed out: /icons/icon-192.png still loads (200 image/png)", iconPng.status === 200 && (iconPng.headers.get("content-type") ?? "").startsWith("image/png"), `status ${iconPng.status}`);
+    const iconSvg = await get("/icons/icon.svg");
+    check("signed out: /icons/icon.svg still loads (200 image/svg+xml)", iconSvg.status === 200 && (iconSvg.headers.get("content-type") ?? "").startsWith("image/svg"), `status ${iconSvg.status}`);
+    const touchIcon = await get("/icons/apple-touch-icon.png");
+    check("signed out: /icons/apple-touch-icon.png still loads", touchIcon.status === 200, `status ${touchIcon.status}`);
+    const manifest = await get("/manifest.webmanifest");
+    check("signed out: /manifest.webmanifest still loads (200)", manifest.status === 200 && (manifest.headers.get("content-type") ?? "").includes("manifest"), `status ${manifest.status}`);
+    for (const path of ["/favicon.ico", "/.well-known/apple-app-site-association"]) {
+      const reply = await get(path);
+      check(`signed out: ${path} is not redirected to /login`, reply.status !== 307 && reply.status !== 302, `status ${reply.status}`);
+    }
+    const loginPage = await get("/login");
+    check("signed out: /login still renders", loginPage.status === 200);
+
+    // Security headers (next.config.ts) on a page, an API reply and a static file.
+    console.log("\n# security headers");
+    const wanted = {
+      "x-content-type-options": (v) => v === "nosniff",
+      "x-frame-options": (v) => v === "DENY",
+      "referrer-policy": (v) => v === "strict-origin-when-cross-origin",
+      "strict-transport-security": (v) => /max-age=\d{8,}/.test(v ?? ""),
+      "permissions-policy": (v) => /camera=\(self\)/.test(v ?? "") && /microphone=\(\)/.test(v ?? ""),
+      "content-security-policy": (v) => /frame-ancestors 'none'/.test(v ?? ""),
+    };
+    for (const [label, reply] of [["/login (page)", loginPage], ["/api/health (API)", await get("/api/health")], ["/icons/icon-192.png (static file)", iconPng], ["a redirect to /login", await get("/vehicles/x.png")]]) {
+      const missing = Object.entries(wanted).filter(([name, ok]) => !ok(reply.headers.get(name))).map(([name]) => `${name}=${reply.headers.get(name)}`);
+      check(`${label} carries all six security headers`, missing.length === 0, missing.join("; "));
+    }
   }
 
   // ---------------------------------------------------------------------
