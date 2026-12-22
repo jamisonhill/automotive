@@ -172,7 +172,10 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
     odometerReadings,
     // Dropped: clientId — a retry token from the phone's offline queue.
     fuelEntries: fuelEntries.map(({ clientId: _clientId, ...entry }) => entry),
-    serviceEntries: serviceEntries.map(({ receiptPath, ...entry }) => ({
+    // Every other column is exported, including the part and oil details
+    // (partBrand, partNumber, oilType, oilViscosity, oilFilterPart, oilQuarts).
+    // Dropped: clientId — the phone's retry token, same as for fill-ups.
+    serviceEntries: serviceEntries.map(({ receiptPath, clientId: _clientId, ...entry }) => ({
       ...entry,
       /** Path of the receipt inside this export, if one was uploaded. */
       receiptFile: fileReference("receipts", receiptPath),

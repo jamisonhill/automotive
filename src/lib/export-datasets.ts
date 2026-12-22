@@ -98,6 +98,7 @@ const SERVICE_COLUMNS: CsvColumn<ServiceEntry>[] = [
   { header: "oil_type", value: (r) => r.oilType },
   { header: "oil_viscosity", value: (r) => r.oilViscosity },
   { header: "oil_filter_part", value: (r) => r.oilFilterPart },
+  { header: "oil_quarts", value: (r) => r.oilQuarts },
   { header: "symptoms", value: (r) => r.symptoms },
   { header: "diagnosis", value: (r) => r.diagnosis },
   { header: "resolved_issue_id", value: (r) => r.resolvedIssueId },
