@@ -404,7 +404,7 @@ async function main() {
     "POST /service custom with a label is 201",
     await call("POST", `${base}/service`, {
       token: owner.token,
-      body: { serviceType: "custom", customLabel: "Ceramic coat", performedAt: daysAgo(10), odometer: 50100, diy: true },
+      body: { serviceType: "custom", customLabel: "Ceramic coat", performedAt: daysAgo(10), odometer: 49050, diy: true },
     }),
     201,
   ).body.id;
@@ -533,10 +533,13 @@ async function main() {
   // ---------------------------------------------------------------------
   console.log("\n# fuel");
   // Three full fills, 300 miles apart, 10 gallons each -> 30 mpg for #2 and #3.
+  // The odometers sit BELOW the vehicle's 50,000 reading from today because
+  // these fills are dated in the past: the API now refuses a back-dated
+  // reading that is higher than a later one (code "odometer_suspect").
   const fuelBodies = [
-    { filledAt: daysAgo(1.5), odometer: 51000, gallons: 10, pricePerGallon: 3.5 },
-    { filledAt: daysAgo(1.0), odometer: 51300, gallons: 10, pricePerGallon: 3.5, station: "Shell" },
-    { filledAt: daysAgo(0.5), odometer: 51600, gallons: 10, totalCost: 36 },
+    { filledAt: daysAgo(1.5), odometer: 49100, gallons: 10, pricePerGallon: 3.5 },
+    { filledAt: daysAgo(1.0), odometer: 49400, gallons: 10, pricePerGallon: 3.5, station: "Shell" },
+    { filledAt: daysAgo(0.5), odometer: 49700, gallons: 10, totalCost: 36 },
   ];
   const fuelIds = [];
   for (const [index, body] of fuelBodies.entries()) {
@@ -577,7 +580,7 @@ async function main() {
   expectNoAccess("GET /fuel/:id as a user with no access is 404", await call("GET", `${base}/fuel/${fuelIds[1]}`, { token: stranger.token }));
 
   // Edit gallons 10 -> 12: 300 mi / 12 gal = 25 mpg; total re-derived from $/gal.
-  const fuelPatch = { filledAt: fuelBodies[1].filledAt, odometer: 51300, gallons: 12, pricePerGallon: 3.5, station: "Shell", notes: "topped off" };
+  const fuelPatch = { filledAt: fuelBodies[1].filledAt, odometer: 49400, gallons: 12, pricePerGallon: 3.5, station: "Shell", notes: "topped off" };
   expect("PATCH /fuel/:id updates the fill-up", await call("PATCH", `${base}/fuel/${fuelIds[1]}`, { token: owner.token, body: fuelPatch }), 200, (b) => b.ok === true);
   const secondAfterPatch = await getFuel(fuelIds[1]);
   check(
@@ -591,7 +594,7 @@ async function main() {
     "PATCH /fuel/:id with totalCost only derives pricePerGallon",
     await call("PATCH", `${base}/fuel/${fuelIds[1]}`, {
       token: owner.token,
-      body: { filledAt: fuelBodies[1].filledAt, odometer: 51400, gallons: 10, totalCost: 40, pricePerGallon: null },
+      body: { filledAt: fuelBodies[1].filledAt, odometer: 49500, gallons: 10, totalCost: 40, pricePerGallon: null },
     }),
     200,
   );
@@ -609,7 +612,7 @@ async function main() {
     "PATCH /fuel/:id marking it a partial fill is 200",
     await call("PATCH", `${base}/fuel/${fuelIds[1]}`, {
       token: owner.token,
-      body: { filledAt: fuelBodies[1].filledAt, odometer: 51400, gallons: 10, partialFill: true },
+      body: { filledAt: fuelBodies[1].filledAt, odometer: 49500, gallons: 10, partialFill: true },
     }),
     200,
   );
@@ -617,7 +620,7 @@ async function main() {
     "side effect: a partial fill has no tripMpg and its gallons roll into the next fill (600 mi / 20 gal = 30)",
     (await getFuel(fuelIds[1])).tripMpg === null && (await getFuel(fuelIds[2])).tripMpg === 30,
   );
-  // Put it back to a plain full fill at 51,300 for the delete check below.
+  // Put it back to a plain full fill at 49,400 for the delete check below.
   await call("PATCH", `${base}/fuel/${fuelIds[1]}`, { token: owner.token, body: { ...fuelBodies[1] } });
   check("fill-ups restored to 30 mpg each", (await getFuel(fuelIds[1])).tripMpg === 30 && (await getFuel(fuelIds[2])).tripMpg === 30);
 
@@ -747,6 +750,267 @@ async function main() {
   check("timeline: a user with no vehicles gets nothing from this vehicle", (await call("GET", "/api/v1/timeline", { token: stranger.token })).body.items.length === 0);
 
   // ---------------------------------------------------------------------
+  // 8. Fuel math, insights, odometer sanity, idempotency
+  // Uses two fresh vehicles on the second account so the numbers are exact.
+  // ---------------------------------------------------------------------
+  console.log("\n# fuel math + insights");
+  const mathUser = stranger.token;
+  const newVehicle = async (nickname) =>
+    expect(
+      `POST /vehicles creates "${nickname}"`,
+      await call("POST", "/api/v1/vehicles", { token: mathUser, body: { nickname, year: 2019, make: "Honda", model: "CR-V" } }),
+      201,
+    ).body.vehicle.id;
+  const postFuel = (vehicle, body) => call("POST", `/api/v1/vehicles/${vehicle}/fuel`, { token: mathUser, body });
+  const fuelEntry = async (vehicle, id) => (await call("GET", `/api/v1/vehicles/${vehicle}/fuel/${id}`, { token: mathUser })).body.entry;
+  const insightFor = async (vehicle) =>
+    (await call("GET", "/api/v1/insights", { token: mathUser })).body.insights.find((i) => i.id === vehicle);
+  const full = (days, odometer, gallons, totalCost, extra = {}) => ({ filledAt: daysAgo(days), odometer, gallons, totalCost, ...extra });
+
+  // --- Vehicle A: cost per mile, average MPG, all-time vs 12 months -------
+  const carA = await newVehicle("Math A");
+  const a1 = (await postFuel(carA, full(20, 10000, 12, 50))).body.id;
+  const a2 = (await postFuel(carA, full(13, 10300, 10, 50))).body.id;
+  let insight = await insightFor(carA);
+  check(
+    "insights: two full $50 fills 300 mi apart -> costPerMile 0.167 (was 0.33), avgMpg 30, totalSpent 100, fillupCount 2",
+    insight.costPerMile === 0.167 && insight.avgMpg === 30 && insight.totalSpent === 100 && insight.fillupCount === 2,
+    JSON.stringify(insight),
+  );
+  check(
+    "insights: response shape (legacy flat fields + allTime + last12Months + series)",
+    JSON.stringify(Object.keys(insight).sort()) ===
+      JSON.stringify(["allTime", "avgMpg", "costPerMile", "fillupCount", "id", "last12Months", "name", "series", "totalSpent"]) &&
+      JSON.stringify(Object.keys(insight.allTime).sort()) ===
+        JSON.stringify(["avgMpg", "costPerMile", "fillupCount", "measuredCost", "measuredGallons", "measuredMiles", "totalSpent"]) &&
+      JSON.stringify(Object.keys(insight.last12Months).sort()) ===
+        JSON.stringify(["avgMpg", "costPerMile", "fillupCount", "measuredCost", "measuredGallons", "measuredMiles", "since", "totalSpent"]) &&
+      insight.allTime.measuredMiles === 300 && insight.allTime.measuredGallons === 10 && insight.allTime.measuredCost === 50,
+    JSON.stringify(insight),
+  );
+
+  await postFuel(carA, full(6, 10400, 5, 20));
+  insight = await insightFor(carA);
+  check(
+    "insights: 300 mi/10 gal + 100 mi/5 gal -> avgMpg 26.7 (miles / gallons), not 25.0 (mean of 30 and 20)",
+    insight.avgMpg === 26.7 && insight.costPerMile === 0.175 && insight.series.length === 2 && insight.series[0].mpg === 30 && insight.series[1].mpg === 20,
+    JSON.stringify(insight),
+  );
+
+  // Two fills from over a year ago (a 200-mile, 10-gallon, $30 trip), then
+  // mark the first recent fill "missed" so the year-long gap isn't a trip.
+  await postFuel(carA, full(400, 9000, 10, 30));
+  await postFuel(carA, full(390, 9200, 10, 30));
+  expect(
+    "PATCH /fuel/:id flags the first recent fill as 'missed previous fill-up'",
+    await call("PATCH", `/api/v1/vehicles/${carA}/fuel/${a1}`, { token: mathUser, body: { ...full(20, 10000, 12, 50), missedFill: true } }),
+    200,
+  );
+  insight = await insightFor(carA);
+  check(
+    "insights: existing fields are ALL-TIME (600 mi / 25 gal = 24 mpg, $100 / 600 mi = 0.167, $180 spent, 5 fill-ups)",
+    insight.avgMpg === 24 && insight.costPerMile === 0.167 && insight.totalSpent === 180 && insight.fillupCount === 5 &&
+      insight.allTime.avgMpg === 24 && insight.allTime.totalSpent === 180 && insight.allTime.measuredMiles === 600,
+    JSON.stringify(insight),
+  );
+  check(
+    "insights: last12Months is separate (400 mi / 15 gal = 26.7 mpg, $70 / 400 mi = 0.175, $120 spent, 3 fill-ups)",
+    insight.last12Months.avgMpg === 26.7 && insight.last12Months.costPerMile === 0.175 && insight.last12Months.totalSpent === 120 &&
+      insight.last12Months.fillupCount === 3 && insight.last12Months.measuredMiles === 400 && typeof insight.last12Months.since === "string",
+    JSON.stringify(insight.last12Months),
+  );
+  check("insights: series has one point per measured trip, oldest first (20, 30, 20)", JSON.stringify(insight.series.map((p) => p.mpg)) === "[20,30,20]", JSON.stringify(insight.series));
+
+  // lastMpg on the garage card survives a partial fill.
+  await postFuel(carA, { filledAt: daysAgo(2), odometer: 10500, gallons: 3, partialFill: true });
+  const cardA = (await call("GET", "/api/v1/vehicles", { token: mathUser })).body.vehicles.find((v) => v.id === carA);
+  check("GET /vehicles: lastMpg is the newest NON-NULL value after a partial fill (20, was null)", cardA.lastMpg === 20, JSON.stringify(cardA));
+  check("fill-up 2 still reads 30 mpg", (await fuelEntry(carA, a2)).tripMpg === 30);
+
+  // --- Vehicle B: MPG chain rules, odometer sanity, idempotency -----------
+  console.log("\n# mpg chain + odometer sanity");
+  const carB = await newVehicle("Math B");
+  const baseB = `/api/v1/vehicles/${carB}`;
+  await postFuel(carB, full(30, 1000, 10, 30));
+  await postFuel(carB, { filledAt: daysAgo(25), odometer: 1600, gallons: 5, partialFill: true, missedFill: true });
+  const afterMissed = (await postFuel(carB, full(20, 1900, 10, 30))).body.id;
+  check(
+    "MPG chain: partial fill flagged 'missed' voids the trip (null, was 900 / 15 = 60 mpg)",
+    (await fuelEntry(carB, afterMissed)).tripMpg === null,
+  );
+  const b4 = (await postFuel(carB, full(18, 2200, 10, 30))).body.id;
+  check("MPG chain: the trip AFTER that is clean again (300 / 10 = 30)", (await fuelEntry(carB, b4)).tripMpg === 30);
+
+  // An old receipt entered late: odometer lower than the entry before it.
+  const lateReceipt = full(17, 1500, 8, 24);
+  const refused = expect(
+    "POST /fuel lower than the previous reading is 400 odometer_suspect with the previous reading",
+    await postFuel(carB, lateReceipt),
+    400,
+    (b) =>
+      b.ok === false && b.code === "odometer_suspect" && b.reason === "lower_than_previous" && b.odometer === 1500 &&
+      b.previous.miles === 2200 && typeof b.previous.recordedAt === "string" && b.next === null &&
+      b.message === "That's lower than your last reading (2,200).",
+  );
+  void refused;
+  const lateId = expect(
+    "POST /fuel with confirmOdometer: true saves it anyway",
+    await postFuel(carB, { ...lateReceipt, confirmOdometer: true }),
+    200,
+    (b) => b.ok === true && b.deduped === false,
+  ).body.id;
+  const b6 = (await postFuel(carB, full(16, 2500, 10, 30))).body.id;
+  const b7 = (await postFuel(carB, full(15, 2800, 10, 30))).body.id;
+  check(
+    "MPG chain: the out-of-order entry has no MPG and is not an anchor (next fill null, was (2500-1500)/10 = 100 mpg)",
+    (await fuelEntry(carB, lateId)).tripMpg === null && (await fuelEntry(carB, b6)).tripMpg === null,
+    JSON.stringify([await fuelEntry(carB, lateId), await fuelEntry(carB, b6)]),
+  );
+  check("MPG chain: and the fill after that measures normally (30)", (await fuelEntry(carB, b7)).tripMpg === 30);
+
+  expect(
+    "POST /fuel 10,000 miles above a reading from a day earlier is 400 odometer_suspect (jump_too_large)",
+    await postFuel(carB, full(14, 12800, 10, 30)),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "jump_too_large" && b.previous.miles === 2800,
+  );
+  expect(
+    "POST /fuel back-dated above a later reading is 400 odometer_suspect (higher_than_next)",
+    await postFuel(carB, full(40, 5000, 10, 30)),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "higher_than_next" && b.previous === null && b.next.miles === 1000,
+  );
+  expect(
+    "PATCH /fuel/:id moving the odometer below the previous reading is 400 odometer_suspect",
+    await call("PATCH", `${baseB}/fuel/${b7}`, { token: mathUser, body: full(15, 100, 10, 30) }),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "lower_than_previous",
+  );
+  expect(
+    "PATCH /fuel/:id that leaves odometer and date alone is not questioned, even on an entry saved by override",
+    await call("PATCH", `${baseB}/fuel/${lateId}`, { token: mathUser, body: { ...lateReceipt, notes: "old receipt" } }),
+    200,
+  );
+  expect(
+    "POST /service with a suspect odometer is 400 odometer_suspect",
+    await call("POST", `${baseB}/service`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(3), odometer: 100 } }),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "lower_than_previous" && b.previous.miles === 2800,
+  );
+  const overrideService = expect(
+    "POST /service with confirmOdometer: true is 201",
+    await call("POST", `${baseB}/service`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(3), odometer: 100, confirmOdometer: true } }),
+    201,
+  ).body.id;
+  expect(
+    "PATCH /service/:id to another suspect odometer is 400 odometer_suspect",
+    await call("PATCH", `${baseB}/service/${overrideService}`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(3), odometer: 50 } }),
+    400,
+    (b) => b.code === "odometer_suspect",
+  );
+  expect("DELETE /service/:id removes the override entry", await call("DELETE", `${baseB}/service/${overrideService}`, { token: mathUser }), 200);
+  expect(
+    "POST /odometer lower than the last reading is 400 odometer_suspect",
+    await call("POST", `${baseB}/odometer`, { token: mathUser, body: { miles: 1 } }),
+    400,
+    (b) => b.code === "odometer_suspect" && b.reason === "lower_than_previous" && b.previous.miles === 2800,
+  );
+  expect(
+    "POST /odometer with confirmOdometer: true is 201",
+    await call("POST", `${baseB}/odometer`, { token: mathUser, body: { miles: 2790, recordedAt: daysAgo(14.5), confirmOdometer: true } }),
+    201,
+  );
+
+  // Validation parity.
+  const goodFill = full(10, 3100, 10, 30);
+  expect400("POST /fuel with filledAt null is 400 (was stored as 1970)", await postFuel(carB, { ...goodFill, filledAt: null }), "filledAt");
+  expect400("POST /fuel dated 2 days in the future is 400", await postFuel(carB, { ...goodFill, filledAt: daysAgo(-2) }), "future");
+  expect400("POST /fuel with a date-time that has no time zone is 400", await postFuel(carB, { ...goodFill, filledAt: "2026-01-05T10:00:00" }), "time zone");
+  expect400("POST /fuel with 501 gallons is 400", await postFuel(carB, { ...goodFill, gallons: 501 }), "gallons");
+  expect400("POST /fuel with totalCost 0 is 400 (cost must be positive)", await postFuel(carB, { ...goodFill, totalCost: 0 }), "totalCost");
+  expect400("POST /fuel with octane 60 is 400", await postFuel(carB, { ...goodFill, octane: 60 }), "octane");
+  expect400(
+    "POST /service dated 2 days in the future is 400",
+    await call("POST", `${baseB}/service`, { token: mathUser, body: { serviceType: "oil_change", performedAt: daysAgo(-2), odometer: 3000 } }),
+    "future",
+  );
+  expect400("POST /odometer dated 2 days in the future is 400", await call("POST", `${baseB}/odometer`, { token: mathUser, body: { miles: 3000, recordedAt: daysAgo(-2) } }), "future");
+
+  // Idempotency.
+  console.log("\n# idempotency");
+  const withClientId = { ...goodFill, clientId: `check-${Date.now()}` };
+  const firstPush = expect("POST /fuel with a clientId is 200", await postFuel(carB, withClientId), 200, (b) => b.deduped === false).body.id;
+  check("that fill-up measures 300 / 10 = 30 mpg", (await fuelEntry(carB, firstPush)).tripMpg === 30);
+  if (database) {
+    // Simulate the old half-finished save: the entry exists, but its odometer
+    // row was never written and its MPG was never computed.
+    database.prepare("DELETE FROM OdometerReading WHERE sourceId = ? AND source = 'fuel'").run(firstPush);
+    database.prepare("UPDATE FuelEntry SET tripMiles = NULL, tripMpg = NULL WHERE id = ?").run(firstPush);
+    expect("retry with the same clientId is 200 deduped", await postFuel(carB, withClientId), 200, (b) => b.deduped === true && b.id === firstPush);
+    const mirror = database.prepare("SELECT COUNT(*) AS n, MAX(miles) AS miles FROM OdometerReading WHERE sourceId = ? AND source = 'fuel'").get(firstPush);
+    check(
+      "the deduped retry REPAIRED the missing odometer row and the MPG",
+      mirror.n === 1 && mirror.miles === 3100 && (await fuelEntry(carB, firstPush)).tripMpg === 30,
+      JSON.stringify(mirror),
+    );
+  } else {
+    skip("deduped retry repairs a half-saved entry", "set SCRATCH_DB");
+  }
+  const noClientId = full(8, 3400, 10, 30);
+  const original = expect("POST /fuel without a clientId is 200", await postFuel(carB, noClientId), 200, (b) => b.deduped === false).body.id;
+  expect(
+    "the identical POST again (same minute, odometer, gallons) returns the existing entry, not a second one",
+    await postFuel(carB, noClientId),
+    200,
+    (b) => b.deduped === true && b.id === original,
+  );
+  if (database) {
+    const twins = database.prepare("SELECT COUNT(*) AS n FROM FuelEntry WHERE vehicleId = ? AND odometer = 3400").get(carB);
+    check("only one row exists for that fill-up", twins.n === 1, JSON.stringify(twins));
+    const orphans = database
+      .prepare(
+        "SELECT (SELECT COUNT(*) FROM FuelEntry WHERE vehicleId = ?) AS fills, (SELECT COUNT(*) FROM OdometerReading WHERE vehicleId = ? AND source = 'fuel') AS mirrors",
+      )
+      .get(carB, carB);
+    check("every fill-up on the vehicle has exactly one odometer row", orphans.fills === orphans.mirrors, JSON.stringify(orphans));
+  } else {
+    skip("no duplicate rows / one odometer row per fill-up", "set SCRATCH_DB");
+  }
+  // Atomicity: make the SECOND step of a save (the odometer row) fail and
+  // confirm the first step (the fill-up row) is rolled back with it, then
+  // that the phone's retry with the same clientId saves everything.
+  if (database) {
+    database.exec(
+      "CREATE TRIGGER check_fail_odometer BEFORE INSERT ON OdometerReading WHEN NEW.miles = 3555 BEGIN SELECT RAISE(ABORT, 'check-mobile-api forced failure'); END;",
+    );
+    const doomed = { ...full(7.75, 3555, 5, 15, { partialFill: true }), clientId: `check-atomic-${Date.now()}` };
+    let failedPush;
+    try {
+      failedPush = await postFuel(carB, doomed);
+    } finally {
+      database.exec("DROP TRIGGER check_fail_odometer;");
+    }
+    check("a failure while writing the odometer row answers 500", failedPush.status === 500, show(failedPush));
+    const leftBehind = database.prepare("SELECT COUNT(*) AS n FROM FuelEntry WHERE vehicleId = ? AND odometer = 3555").get(carB);
+    check("and leaves NO half-saved fill-up behind (the whole write rolled back)", leftBehind.n === 0, JSON.stringify(leftBehind));
+    const retried = expect("the retry with the same clientId then saves it for real", await postFuel(carB, doomed), 200, (b) => b.deduped === false);
+    const retriedMirror = database.prepare("SELECT COUNT(*) AS n FROM OdometerReading WHERE sourceId = ? AND source = 'fuel'").get(retried.body.id);
+    check("with its odometer row", retriedMirror.n === 1, JSON.stringify(retriedMirror));
+    await call("DELETE", `${baseB}/fuel/${retried.body.id}`, { token: mathUser });
+  } else {
+    skip("a failed write rolls back completely", "set SCRATCH_DB");
+  }
+
+  // Ten different fill-ups at once: every write is its own transaction and
+  // SQLite takes one writer at a time, so none may fail or lose its MPG.
+  const burst = await Promise.all(
+    Array.from({ length: 10 }, (_, i) => postFuel(carB, full(7 - i * 0.5, 3700 + i * 300, 10, 30))),
+  );
+  check("10 concurrent POST /fuel all succeed", burst.every((r) => r.status === 200 && r.body.ok === true), burst.map((r) => r.status).join(","));
+  const burstMpg = await Promise.all(burst.filter((r) => r.body?.id).map((r) => fuelEntry(carB, r.body.id)));
+  check("and every one of them ends up at 30 mpg", burstMpg.length === 10 && burstMpg.every((e) => e.tripMpg === 30), JSON.stringify(burstMpg.map((e) => e.tripMpg)));
+
+  // ---------------------------------------------------------------------
   // 6. Vehicle edit + archive
   // ---------------------------------------------------------------------
   console.log("\n# vehicle");
@@ -804,7 +1068,7 @@ async function main() {
     setShare("member");
     const member = stranger.token;
     expect("member can POST /odometer", await call("POST", `${base}/odometer`, { token: member, body: { miles: 52400 } }), 201);
-    const memberService = expect("member can POST /service", await call("POST", `${base}/service`, { token: member, body: { serviceType: "wiper_blades", performedAt: daysAgo(0.1), odometer: 52400 } }), 201).body.id;
+    const memberService = expect("member can POST /service", await call("POST", `${base}/service`, { token: member, body: { serviceType: "wiper_blades", performedAt: new Date().toISOString(), odometer: 52400 } }), 201).body.id;
     expect("member can DELETE /service/:id", await call("DELETE", `${base}/service/${memberService}`, { token: member }), 200);
     expect("member can POST /complete", await call("POST", `${base}/reminders/${oilReminder}/complete`, { token: member, body: {} }), 200);
     expectNoAccess("member cannot PATCH the vehicle (owner only)", await call("PATCH", base, { token: member, body: vehiclePatch }));

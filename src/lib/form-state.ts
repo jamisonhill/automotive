@@ -36,6 +36,13 @@ export type FormState = {
    * matching input as invalid and show a message right next to it.
    */
   fieldErrors: Record<string, string>;
+  /**
+   * Set when the problem is a WARNING the person may overrule (today: an
+   * odometer reading that doesn't fit its neighbors). The form shows a
+   * checkbox with this `label`; ticking it and saving again submits
+   * `field=on`, which tells the action to skip that check.
+   */
+  confirm?: { field: string; label: string };
 } | null;
 
 /**

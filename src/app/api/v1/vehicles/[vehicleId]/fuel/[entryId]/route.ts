@@ -2,8 +2,8 @@ import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { apiError, fuelUpdateBodySchema, parseJsonBody } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { computeTripStats, recomputeFuelMpgFrom } from "@/lib/fuel";
-import { deriveFuelAmounts } from "@/lib/fuel-math";
+import { removeFuelEntry, saveFuelEntryEdit } from "@/lib/fuel";
+import { findOdometerSuspect, odometerSuspectResponse } from "@/lib/odometer-check";
 
 /*
  * /api/v1/vehicles/:vehicleId/fuel/:entryId — read, edit, delete one fill-up.
@@ -53,8 +53,14 @@ export async function GET(_req: Request, { params }: RouteContext): Promise<Resp
  *
  * Changing a fill-up's date, odometer, or gallons changes its own MPG and can
  * change the MPG of every later fill-up (it may be their "last full tank"
- * anchor), so everything from the earlier of the old/new dates forward is
- * recomputed — the same thing the web action does.
+ * anchor). The edit, its odometer row and the MPG recompute are saved in one
+ * transaction — the same code the web form uses (src/lib/fuel.ts).
+ *
+ * If the edit CHANGES the odometer or the date and the new reading doesn't
+ * fit the readings around it, the answer is 400 with
+ * `code: "odometer_suspect"`; send `"confirmOdometer": true` to save anyway.
+ * An edit that leaves both alone (fixing the price, adding a note) is never
+ * questioned, even on an old entry whose reading already looked odd.
  */
 export async function PATCH(req: Request, { params }: RouteContext): Promise<Response> {
   const auth = await apiAuth();
@@ -66,61 +72,28 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
     return new Response("Not found", { status: 404 });
   }
 
-  const input = await parseJsonBody(req, fuelUpdateBodySchema);
-  if (input instanceof Response) return input;
+  const body = await parseJsonBody(req, fuelUpdateBodySchema);
+  if (body instanceof Response) return body;
+  const { confirmOdometer, ...input } = body;
 
-  // Look the row up before any math so a bad id is a clean 404.
+  // Look the row up before anything else so a bad id is a clean 404.
   const original = await prisma.fuelEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!original) return apiError(ENTRY_NOT_FOUND, 404);
 
-  // Fill in the third money field from the other two. Uses the same
-  // deriveFuelAmounts as the fuel POST route and the app itself, so creating
-  // and editing a fill-up on the phone round identically.
-  const amounts = deriveFuelAmounts({
-    gallons: input.gallons,
-    pricePerGallon: input.pricePerGallon ?? undefined,
-    totalCost: input.totalCost ?? undefined,
-  });
+  const readingChanged =
+    input.odometer !== original.odometer || input.filledAt.getTime() !== original.filledAt.getTime();
+  if (readingChanged && !confirmOdometer) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: input.odometer,
+      recordedAt: input.filledAt,
+      source: "fuel",
+      ownSourceId: entryId,
+    });
+    if (suspect) return odometerSuspectResponse(suspect, input.odometer);
+  }
 
-  // This entry's own MPG, measured from the previous full fill. The entry is
-  // excluded from the history lookup so it can't be its own anchor.
-  const stats = await computeTripStats({
-    vehicleId,
-    newOdometer: input.odometer,
-    newGallons: input.gallons,
-    newFilledAt: input.filledAt,
-    partialFill: input.partialFill,
-    missedFill: input.missedFill,
-    excludeEntryId: entryId,
-  });
-
-  await prisma.fuelEntry.update({
-    where: { id: entryId },
-    data: {
-      filledAt: input.filledAt,
-      odometer: input.odometer,
-      gallons: input.gallons,
-      pricePerGallon: amounts.pricePerGallon ?? null,
-      totalCost: amounts.totalCost ?? null,
-      station: input.station ?? null,
-      partialFill: input.partialFill,
-      missedFill: input.missedFill,
-      notes: input.notes ?? null,
-      tripMiles: stats.tripMiles,
-      tripMpg: stats.tripMpg,
-    },
-  });
-
-  // Keep the linked odometer reading in step.
-  await prisma.odometerReading.updateMany({
-    where: { sourceId: entryId, source: "fuel" },
-    data: { miles: input.odometer, recordedAt: input.filledAt },
-  });
-
-  // Recompute downstream from whichever is earlier — the original date or the
-  // new one — so entries on both sides of a date move get corrected.
-  const recomputeSince = original.filledAt < input.filledAt ? original.filledAt : input.filledAt;
-  await recomputeFuelMpgFrom(vehicleId, recomputeSince);
+  await saveFuelEntryEdit(vehicleId, entryId, input);
 
   return Response.json({ ok: true });
 }
@@ -143,12 +116,9 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
   const entry = await prisma.fuelEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
 
-  // Delete the linked odometer reading too — keeping it would leave a
-  // dangling row pointing nowhere.
-  await prisma.odometerReading.deleteMany({ where: { sourceId: entryId, source: "fuel" } });
-  await prisma.fuelEntry.delete({ where: { id: entryId } });
-
-  await recomputeFuelMpgFrom(vehicleId, entry.filledAt);
+  // One transaction: the entry, its odometer reading (keeping it would leave
+  // a dangling row pointing nowhere) and the MPG recompute.
+  await removeFuelEntry(vehicleId, entryId);
 
   return Response.json({ ok: true });
 }
