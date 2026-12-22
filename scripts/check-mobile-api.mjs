@@ -147,6 +147,31 @@ async function openDatabase() {
   }
 }
 
+/**
+ * Upload a file as multipart/form-data, the way the iPhone app does.
+ * `fields` are the extra form fields (kind, serviceEntryId, …). Returns
+ * { status, body } like call().
+ */
+async function upload(path, { token, bytes, type = "image/jpeg", filename = "photo.jpg", fields = {}, fieldName = "file", ip = RUN_IP }) {
+  const form = new FormData();
+  if (bytes) form.append(fieldName, new Blob([bytes], { type }), filename);
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
+  const headers = { "cf-connecting-ip": ip };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`${API}${path}`, { method: "POST", headers, body: form });
+  const text = await response.text();
+  let parsed = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Not JSON — keep the text.
+  }
+  return { status: response.status, body: parsed };
+}
+
+/** A few bytes that pass for a JPEG (the server checks the declared type, not the pixels). */
+const fakeJpeg = (label) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`check-mobile-api ${label} ${Math.random()}`)]);
+
 const daysAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
 const MISSING = "does-not-exist";
 
@@ -980,6 +1005,112 @@ async function main() {
     check("side effect: DELETE /service/:id removed the receipt file from disk", !stillThere);
   } else {
     skip("DELETE /service/:id removes the receipt file", "set SCRATCH_DB and SCRATCH_DATA_DIR");
+  }
+
+  // ---------------------------------------------------------------------
+  // Photos: two users, each with a vehicle. Nothing one of them does may
+  // touch the other's photos.
+  // ---------------------------------------------------------------------
+  console.log("\n# photos");
+  {
+    const photosPath = `${base}/photos`;
+    const strangerCar = (
+      await call("POST", "/api/v1/vehicles", {
+        token: stranger.token,
+        body: { nickname: "Stranger Car", year: 2018, make: "Toyota", model: "Corolla", currentMiles: 30000 },
+      })
+    ).body.vehicle.id;
+    const strangerPhotosPath = `/api/v1/vehicles/${strangerCar}/photos`;
+    const strangerService = (
+      await call("POST", `/api/v1/vehicles/${strangerCar}/service`, {
+        token: stranger.token,
+        body: { serviceType: "wiper_blades", performedAt: daysAgo(1), odometer: 30000 },
+      })
+    ).body.id;
+
+    const add = async (path, token, label, fields = { kind: "vehicle" }) => upload(path, { token, bytes: fakeJpeg(label), fields });
+    const p1 = expect("POST /photos uploads a photo", await add(photosPath, owner.token, "p1"), 200, (b) => b.ok === true && b.id).body.id;
+    const p2 = (await add(photosPath, owner.token, "p2")).body.id;
+    const p3 = (await add(photosPath, owner.token, "p3")).body.id;
+    const s1 = (await add(strangerPhotosPath, stranger.token, "s1")).body.id;
+    const s2 = (await add(strangerPhotosPath, stranger.token, "s2")).body.id;
+    check("both users have photos to test with", Boolean(p1 && p2 && p3 && s1 && s2));
+    const order = async (path, token) => (await call("GET", path, { token })).body.photos.map((photo) => photo.id).join(",");
+    const reorder = (token, orderedIds) => call("POST", "/api/v1/photos/reorder", { token, body: { orderedIds } });
+
+    expectNoAccess("POST /photos to a vehicle you have no access to is 404", await add(photosPath, stranger.token, "intruder"));
+    expect401("POST /photos/reorder without a token is 401", await reorder(null, [p1, p2]));
+
+    // Reorder: the happy path first.
+    check("photos start in upload order", (await order(photosPath, owner.token)) === [p1, p2, p3].join(","));
+    expect("POST /photos/reorder applies the new order", await reorder(owner.token, [p3, p1, p2]), 200, (b) => b.ok === true);
+    check("side effect: GET /photos returns the new order", (await order(photosPath, owner.token)) === [p3, p1, p2].join(","));
+
+    // The defect: only the FIRST id was checked. Lead with one of your own
+    // photos and the rest could be anybody's.
+    expectNoAccess("reorder with a stranger's photo ids after one of your own is 404", await reorder(owner.token, [p1, s2, s1]));
+    check("side effect: the stranger's photo order is untouched", (await order(strangerPhotosPath, stranger.token)) === [s1, s2].join(","));
+    check("side effect: a refused reorder changed none of the caller's own photos either", (await order(photosPath, owner.token)) === [p3, p1, p2].join(","));
+    expectNoAccess("reorder of only someone else's photos is 404", await reorder(stranger.token, [p2, p1, p3]));
+    check("side effect: the owner's order is untouched", (await order(photosPath, owner.token)) === [p3, p1, p2].join(","));
+    expectNoAccess("reorder with an unknown id is 404", await reorder(owner.token, [p1, MISSING]));
+    expect("reorder with the same id listed twice is accepted (first position wins)", await reorder(owner.token, [p1, p2, p1, p3]), 200);
+    check("side effect: order is p1, p2, p3", (await order(photosPath, owner.token)) === [p1, p2, p3].join(","));
+
+    // Attaching a photo to a service entry / issue: it must be THIS vehicle's.
+    const attached = expect(
+      "POST /photos attached to this vehicle's own service entry is 200",
+      await add(photosPath, owner.token, "receipt", { kind: "receipt", serviceEntryId: serviceId }),
+      200,
+      (b) => b.ok === true && b.id,
+    ).body.id;
+    check(
+      "side effect: it is listed under ?serviceEntryId=",
+      (await order(`${photosPath}?serviceEntryId=${serviceId}`, owner.token)) === attached,
+    );
+    expect400(
+      "POST /photos with ANOTHER vehicle's serviceEntryId is 400",
+      await add(photosPath, owner.token, "planted", { kind: "receipt", serviceEntryId: strangerService }),
+      "service entry",
+    );
+    check(
+      "side effect: nothing was attached to the stranger's service entry",
+      (await order(`${strangerPhotosPath}?serviceEntryId=${strangerService}`, stranger.token)) === "",
+    );
+    expect400("POST /photos with an unknown serviceEntryId is 400", await add(photosPath, owner.token, "x", { kind: "receipt", serviceEntryId: MISSING }), "service entry");
+    expect400("POST /photos with an unknown issueId is 400", await add(photosPath, owner.token, "x", { kind: "damage", issueId: MISSING }), "issue");
+    expect400(
+      "POST /photos with both serviceEntryId and issueId is 400",
+      await add(photosPath, owner.token, "x", { kind: "other", serviceEntryId: serviceId, issueId: MISSING }),
+      "not both",
+    );
+
+    // Delete: the row and the stored file.
+    expectNoAccess("DELETE /photos/:id of someone else's photo is 404", await call("DELETE", `/api/v1/photos/${p2}`, { token: stranger.token }));
+    expect("…and the photo is still served to its owner", await call("GET", `/api/v1/photos/${p2}/file`, { token: owner.token }), 200);
+    const photoDataDir = process.env.SCRATCH_DATA_DIR ?? null;
+    if (database && photoDataDir) {
+      const { access } = await import("node:fs/promises");
+      const { join } = await import("node:path");
+      const onDisk = (key) => access(join(photoDataDir, "photos", key)).then(() => true, () => false);
+      const keyOf = (id) => database.prepare("SELECT storageKey FROM Photo WHERE id = ?").get(id).storageKey;
+      const [key1, key2] = [keyOf(p1), keyOf(p2)];
+      check("before delete: the photo's file is on disk", await onDisk(key1));
+      expect("DELETE /photos/:id deletes a photo", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }), 200, (b) => b.ok === true);
+      check("side effect: DELETE /photos/:id removed the stored file from disk", !(await onDisk(key1)));
+      check("side effect: other photos' files are still on disk", await onDisk(key2));
+    } else {
+      skip("DELETE /photos/:id removes the stored file", "set SCRATCH_DB and SCRATCH_DATA_DIR");
+      expect("DELETE /photos/:id deletes a photo", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }), 200, (b) => b.ok === true);
+    }
+    expectNoAccess("the deleted photo is gone (GET file is 404)", await call("GET", `/api/v1/photos/${p1}/file`, { token: owner.token }));
+    const remaining = (await order(photosPath, owner.token)).split(",");
+    check(
+      "side effect: the deleted photo is no longer listed, the others are",
+      !remaining.includes(p1) && remaining.length === 3 && [p2, p3, attached].every((id) => remaining.includes(id)),
+      remaining.join(","),
+    );
+    expectNoAccess("deleting it a second time is 404", await call("DELETE", `/api/v1/photos/${p1}`, { token: owner.token }));
   }
 
   console.log("\n# archive");

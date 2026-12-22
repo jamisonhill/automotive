@@ -1,4 +1,11 @@
-import { createPhoto, listPhotos, PhotoAccessError, PHOTO_KINDS, type PhotoKind } from "@/lib/photo-service";
+import {
+  createPhoto,
+  listPhotos,
+  PhotoAccessError,
+  PhotoValidationError,
+  PHOTO_KINDS,
+  type PhotoKind,
+} from "@/lib/photo-service";
 import { apiAuth } from "@/lib/api-auth";
 
 // GET  /api/v1/vehicles/:vehicleId/photos?serviceEntryId=&issueId=  → list
@@ -58,6 +65,10 @@ export async function POST(
     return Response.json({ ok: true, ...result });
   } catch (err) {
     if (err instanceof PhotoAccessError) return new Response("Not found", { status: 404 });
+    // e.g. a serviceEntryId that belongs to a different vehicle.
+    if (err instanceof PhotoValidationError) {
+      return Response.json({ ok: false, message: err.message }, { status: 400 });
+    }
     throw err;
   }
 }
