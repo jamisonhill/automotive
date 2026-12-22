@@ -238,7 +238,14 @@ export async function deleteAccount(userId: string): Promise<DeleteAccountResult
 
   const fileKeys = await collectUserFileKeys(userId);
 
-  await prisma.user.delete({ where: { id: userId } });
+  // Scan-usage rows (who scanned, and when) aren't linked to the user in the
+  // database, so deleting the user doesn't remove them by itself. Remove them
+  // here, in the same transaction, so "delete my account" leaves nothing
+  // behind that carries the account's ID.
+  await prisma.$transaction([
+    prisma.ocrUsage.deleteMany({ where: { userId } }),
+    prisma.user.delete({ where: { id: userId } }),
+  ]);
 
   await deleteStoredFiles("photos", fileKeys.photos);
   await deleteStoredFiles("receipts", fileKeys.receipts);

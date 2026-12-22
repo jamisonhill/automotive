@@ -1315,6 +1315,11 @@ async function runChecks() {
       davePhotoFile = path.join(SCRATCH_DATA_DIR, "photos", sql(`SELECT storageKey FROM Photo WHERE id = ${literal(davePhotoId)};`)[0].storageKey);
       rmSync(davePhotoFile); // already gone before the delete runs
     }
+    // A scan-usage row for this user: it has no database link to the user, so
+    // the delete has to remove it on purpose.
+    if (hasDatabase) {
+      sql(`INSERT INTO OcrUsage (id, userId, createdAt) VALUES (${literal(`ocr-${RUN}`)}, ${literal(dave.userId)}, ${Date.now()});`);
+    }
     attempt = await submitDelete(daveCookie, PASSWORD);
     const redirectTarget = attempt.headers.get("x-action-redirect") ?? attempt.headers.get("location") ?? "";
     check("web delete with the right password redirects to /login?deleted=1", redirectTarget.includes("/login?deleted=1"), `status ${attempt.status} redirect "${redirectTarget}" ${attempt.text.slice(-150)}`);
@@ -1328,6 +1333,7 @@ async function runChecks() {
         "web delete removed the user and their vehicle (and a missing photo file did not block it)",
         count("User", `id = ${literal(dave.userId)}`) === 0 && count("Vehicle", `userId = ${literal(dave.userId)}`) === 0 && count("Photo", `id = ${literal(davePhotoId)}`) === 0,
       );
+      check("web delete removed the user's scan-usage rows too", count("OcrUsage", `userId = ${literal(dave.userId)}`) === 0);
     }
     const afterDelete = await fetch(`${API}/account`, { headers: { Cookie: daveCookie }, redirect: "manual" });
     check("the deleted user's old session cookie no longer opens /account", afterDelete.status === 307 || afterDelete.status === 303, `status ${afterDelete.status}`);
