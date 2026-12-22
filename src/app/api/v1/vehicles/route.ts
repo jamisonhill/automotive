@@ -25,7 +25,10 @@ export async function GET(): Promise<Response> {
     distinct: ["id"],
     orderBy: { createdAt: "asc" },
     include: {
-      fuelEntries: { orderBy: { filledAt: "desc" }, take: 1 },
+      // Newest fill-up that HAS an MPG. Partial fills (and the first fill
+      // ever) store none, so taking simply the newest entry made the card's
+      // MPG disappear after every partial fill.
+      fuelEntries: { where: { tripMpg: { not: null } }, orderBy: { filledAt: "desc" }, take: 1 },
     },
   });
 

@@ -6,9 +6,11 @@ import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Field, Section } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { LocalDateField } from "@/components/local-date-field";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { FormAction } from "@/lib/form-state";
+import { toLocalDateTimeInput } from "@/lib/local-datetime";
 import { treadBand } from "@/lib/tread-projection";
 
 /*
@@ -53,15 +55,6 @@ interface TreadDepthFormProps {
   submitLabel: string;
 }
 
-// Format a Date for <input type="datetime-local"> (yyyy-mm-ddThh:mm, local).
-function dateTimeInputValue(d: Date | null | undefined): string {
-  if (!d) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
-    d.getDate()
-  )}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function num(v: number | null | undefined): string {
   return v == null ? "" : String(v);
 }
@@ -74,10 +67,7 @@ export function TreadDepthForm({
 }: TreadDepthFormProps) {
   // Hydration-safe: never call new Date() at render. New entries start
   // blank and let the user tap "Now". Edits render the persisted value.
-  const seededRecordedAt = defaults?.recordedAt
-    ? dateTimeInputValue(defaults.recordedAt)
-    : "";
-  const [recordedAt, setRecordedAt] = useState<string>(seededRecordedAt);
+  const [recordedAt, setRecordedAt] = useState<string>("");
 
   // Track each corner as a string so we can read the typed value
   // (controlled), color-code via treadBand(), and still let the input
@@ -94,7 +84,7 @@ export function TreadDepthForm({
   }
 
   function stampNow() {
-    setRecordedAt(dateTimeInputValue(new Date()));
+    setRecordedAt(toLocalDateTimeInput(new Date()));
   }
 
   // Mileage default: persisted value on edit, last odometer on create.
@@ -106,13 +96,17 @@ export function TreadDepthForm({
       <Section title="When">
         <Field label="Date" required>
           <div className="flex gap-2">
-            <Input
-              type="datetime-local"
+            {/* Submits a UTC instant through a hidden field; the visible
+                value is filled in by the browser in the person's time zone
+                (see local-date-field.tsx). */}
+            <LocalDateField
               name="recordedAt"
+              kind="datetime"
               required
-              value={recordedAt}
-              onChange={(e) => setRecordedAt(e.target.value)}
               className="flex-1"
+              defaultValue={defaults?.recordedAt}
+              value={recordedAt}
+              onValueChange={setRecordedAt}
             />
             <Button type="button" variant="ghost" size="sm" onClick={stampNow}>
               Now

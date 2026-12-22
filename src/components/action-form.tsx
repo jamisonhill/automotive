@@ -82,7 +82,12 @@ export function ActionForm({ action, className, children }: ActionFormProps) {
     for (const fieldName of Object.keys(state.fieldErrors)) {
       // namedItem returns a list (not an element) when several inputs share a
       // name, e.g. a checkbox plus its hidden fallback — skip those.
-      const input = form.elements.namedItem(fieldName);
+      let input: Element | RadioNodeList | null = form.elements.namedItem(fieldName);
+      // Date fields submit through a hidden input (see local-date-field.tsx);
+      // the one to mark red is the visible input tagged with data-field.
+      if (input instanceof HTMLInputElement && input.type === "hidden") {
+        input = form.querySelector(`[data-field="${fieldName}"]`);
+      }
       if (input instanceof HTMLElement) {
         input.setAttribute("aria-invalid", "true");
         flaggedInputs.push(input);
@@ -123,6 +128,25 @@ export function ActionForm({ action, className, children }: ActionFormProps) {
               <li key={line}>{line}</li>
             ))}
           </ul>
+          {state.confirm && (
+            // A warning the person may overrule (an odometer reading that
+            // looks wrong but might be right). The checkbox is a real form
+            // field, so ticking it and pressing Save again sends
+            // `confirmOdometer=on` and the server action lets the entry
+            // through. `key` ties it to this particular warning: a different
+            // warning starts unticked again.
+            <label
+              key={state.errors.join("|")}
+              className="mt-3 flex items-start gap-2 font-medium text-fg-primary"
+            >
+              <input
+                type="checkbox"
+                name={state.confirm.field}
+                className="mt-0.5 h-5 w-5 accent-accent"
+              />
+              <span>{state.confirm.label}</span>
+            </label>
+          )}
         </div>
       )}
       <FieldErrorsContext.Provider value={state?.fieldErrors ?? {}}>

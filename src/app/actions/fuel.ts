@@ -6,8 +6,18 @@ import { redirect } from "next/navigation";
 import { hasAiConsent } from "@/lib/account";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
-import { computeTripStats, recomputeFuelMpgFrom } from "@/lib/fuel";
+import {
+  findDuplicateFuelEntry,
+  removeFuelEntry,
+  saveFuelEntryEdit,
+  saveNewFuelEntry,
+} from "@/lib/fuel";
 import { pumpOcr, type PumpOcrResult } from "@/lib/ocr";
+import {
+  findOdometerSuspect,
+  odometerConfirmed,
+  odometerSuspectFormState,
+} from "@/lib/odometer-check";
 import { requireVehicleOwnership } from "@/lib/queries";
 import { requireUserId } from "@/lib/session";
 import {
@@ -23,8 +33,17 @@ import {
  *   - All writes also append to OdometerReading so the canonical mileage
  *     timeline stays current with no extra effort.
  *   - After a write that affects MPG (create/update/delete fuel entry),
- *     we recompute downstream entries' tripMpg so historical numbers stay
+ *     the vehicle's tripMpg values are recomputed so historical numbers stay
  *     accurate even when entries are added out of order.
+ *   - The actual saving is done by src/lib/fuel.ts — the SAME functions the
+ *     phone API calls. They round the money fields the one shared way
+ *     (deriveFuelAmounts) and do the entry + odometer row + MPG recompute in
+ *     one transaction. This file used to do its own `totalCost / gallons`
+ *     with no rounding, so $40.00 over 13.3 gallons was stored as
+ *     3.007518796992481 on the web and 3.008 from the phone.
+ *   - An odometer reading that doesn't fit its neighbors by date sends the
+ *     form back with a "save anyway" checkbox instead of saving
+ *     (src/lib/odometer-check.ts).
  */
 
 // -----------------------------------------------------------------------------
@@ -42,61 +61,24 @@ export async function createFuelEntry(
   if (!result.success) return validationFailure(result.error);
   const parsed = result.data;
 
-  const stats = await computeTripStats({
-    vehicleId,
-    newOdometer: parsed.odometer,
-    newGallons: parsed.gallons,
-    newFilledAt: parsed.filledAt,
-    partialFill: parsed.partialFill,
-    missedFill: parsed.missedFill,
-  });
+  // A double-submitted form (same minute, odometer and gallons) is the same
+  // fill-up, not a second one — go straight to the list.
+  const duplicateId = await findDuplicateFuelEntry(vehicleId, parsed);
 
-  // If user gave us $/gal but not totalCost (or vice versa), fill in the
-  // missing field. The schema makes both optional so we have to derive here
-  // rather than at validation time.
-  const pricePerGallon =
-    parsed.pricePerGallon ??
-    (parsed.totalCost && parsed.gallons
-      ? parsed.totalCost / parsed.gallons
-      : undefined);
-  const totalCost =
-    parsed.totalCost ??
-    (parsed.pricePerGallon && parsed.gallons
-      ? parsed.pricePerGallon * parsed.gallons
-      : undefined);
+  if (!duplicateId) {
+    if (!odometerConfirmed(formData)) {
+      const suspect = await findOdometerSuspect({
+        vehicleId,
+        miles: parsed.odometer,
+        recordedAt: parsed.filledAt,
+        source: "fuel",
+      });
+      if (suspect) return odometerSuspectFormState(suspect);
+    }
 
-  const created = await prisma.fuelEntry.create({
-    data: {
-      vehicleId,
-      filledAt: parsed.filledAt,
-      odometer: parsed.odometer,
-      gallons: parsed.gallons,
-      pricePerGallon: pricePerGallon ?? null,
-      totalCost: totalCost ?? null,
-      octane: parsed.octane ?? null,
-      station: parsed.station ?? null,
-      partialFill: parsed.partialFill,
-      missedFill: parsed.missedFill,
-      notes: parsed.notes ?? null,
-      tripMiles: stats.tripMiles,
-      tripMpg: stats.tripMpg,
-    },
-  });
-
-  // Mirror to the odometer timeline.
-  await prisma.odometerReading.create({
-    data: {
-      vehicleId,
-      miles: parsed.odometer,
-      recordedAt: parsed.filledAt,
-      source: "fuel",
-      sourceId: created.id,
-    },
-  });
-
-  // If this entry was inserted before the most recent fill (out-of-order
-  // editing), recompute downstream entries.
-  await recomputeFuelMpgFrom(vehicleId, parsed.filledAt);
+    // Entry + odometer row + MPG recompute, all or nothing.
+    await saveNewFuelEntry(vehicleId, { ...parsed, octane: parsed.octane ?? null });
+  }
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/fuel`);
@@ -119,28 +101,7 @@ export async function updateFuelEntry(
   if (!result.success) return validationFailure(result.error);
   const parsed = result.data;
 
-  const stats = await computeTripStats({
-    vehicleId,
-    newOdometer: parsed.odometer,
-    newGallons: parsed.gallons,
-    newFilledAt: parsed.filledAt,
-    partialFill: parsed.partialFill,
-    missedFill: parsed.missedFill,
-    excludeEntryId: entryId,
-  });
-
-  const pricePerGallon =
-    parsed.pricePerGallon ??
-    (parsed.totalCost && parsed.gallons
-      ? parsed.totalCost / parsed.gallons
-      : undefined);
-  const totalCost =
-    parsed.totalCost ??
-    (parsed.pricePerGallon && parsed.gallons
-      ? parsed.pricePerGallon * parsed.gallons
-      : undefined);
-
-  // Find the original to know which odometer-reading row to update.
+  // Find the original first so a bad id is a clear error.
   const original = await prisma.fuelEntry.findUnique({
     where: { id: entryId },
   });
@@ -148,34 +109,28 @@ export async function updateFuelEntry(
     throw new Error("Fuel entry not found");
   }
 
-  await prisma.fuelEntry.update({
-    where: { id: entryId },
-    data: {
-      filledAt: parsed.filledAt,
-      odometer: parsed.odometer,
-      gallons: parsed.gallons,
-      pricePerGallon: pricePerGallon ?? null,
-      totalCost: totalCost ?? null,
-      octane: parsed.octane ?? null,
-      station: parsed.station ?? null,
-      partialFill: parsed.partialFill,
-      missedFill: parsed.missedFill,
-      notes: parsed.notes ?? null,
-      tripMiles: stats.tripMiles,
-      tripMpg: stats.tripMpg,
-    },
-  });
+  // Only question the odometer when this edit changes the reading or its
+  // date — fixing a price on an old entry shouldn't raise a warning.
+  const readingChanged =
+    parsed.odometer !== original.odometer ||
+    parsed.filledAt.getTime() !== original.filledAt.getTime();
+  if (readingChanged && !odometerConfirmed(formData)) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: parsed.odometer,
+      recordedAt: parsed.filledAt,
+      source: "fuel",
+      ownSourceId: entryId,
+    });
+    if (suspect) return odometerSuspectFormState(suspect);
+  }
 
-  // Update the linked odometer reading too.
-  await prisma.odometerReading.updateMany({
-    where: { sourceId: entryId, source: "fuel" },
-    data: { miles: parsed.odometer, recordedAt: parsed.filledAt },
+  // Entry + odometer row + MPG recompute, all or nothing. The web form shows
+  // octane, so a blank there means "clear it" (null), not "leave it".
+  await saveFuelEntryEdit(vehicleId, entryId, {
+    ...parsed,
+    octane: parsed.octane ?? null,
   });
-
-  // Recompute downstream from whichever is earlier — original or new date.
-  const recomputeSince =
-    original.filledAt < parsed.filledAt ? original.filledAt : parsed.filledAt;
-  await recomputeFuelMpgFrom(vehicleId, recomputeSince);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/fuel`);
@@ -192,15 +147,9 @@ export async function deleteFuelEntry(vehicleId: string, entryId: string) {
     throw new Error("Fuel entry not found");
   }
 
-  // Delete the linked odometer reading too — keeping it would leave a
-  // dangling row pointing nowhere.
-  await prisma.odometerReading.deleteMany({
-    where: { sourceId: entryId, source: "fuel" },
-  });
-  await prisma.fuelEntry.delete({ where: { id: entryId } });
-
-  // Recompute downstream entries after the deletion.
-  await recomputeFuelMpgFrom(vehicleId, entry.filledAt);
+  // One transaction: the entry, its odometer reading (keeping it would
+  // leave a dangling row pointing nowhere) and the MPG recompute.
+  await removeFuelEntry(vehicleId, entryId);
 
   revalidatePath(`/vehicles/${vehicleId}`);
   revalidatePath(`/vehicles/${vehicleId}/fuel`);
@@ -273,9 +222,25 @@ export async function extractPumpData(formData: FormData): Promise<
 // -----------------------------------------------------------------------------
 // Manual odometer reading (between fills/services)
 // -----------------------------------------------------------------------------
+//
+// Not wired to a form today (no page calls it), but kept working and held to
+// the same rules as the API's POST /odometer: validated, and a reading that
+// doesn't fit its neighbors by date is refused unless the form carries
+// confirmOdometer=on. What could go wrong: it throws on bad input (there is
+// no form to hand a message back to), which shows the app's error screen.
 export async function logOdometer(vehicleId: string, formData: FormData) {
   await requireVehicleOwnership(vehicleId);
   const parsed = odometerSchema.parse(formDataToObject(formData));
+
+  if (!odometerConfirmed(formData)) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: parsed.miles,
+      recordedAt: parsed.recordedAt,
+      source: "manual",
+    });
+    if (suspect) throw new Error(suspect.message);
+  }
 
   await prisma.odometerReading.create({
     data: {

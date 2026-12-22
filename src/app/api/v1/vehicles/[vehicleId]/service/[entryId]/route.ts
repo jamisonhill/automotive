@@ -2,6 +2,8 @@ import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { apiError, parseJsonBody, serviceBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
+import { syncOdometerMirror, WRITE_TRANSACTION } from "@/lib/fuel";
+import { findOdometerSuspect, odometerSuspectResponse } from "@/lib/odometer-check";
 import { deleteReceiptFile } from "@/lib/receipts";
 import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
 import { getServiceTypeById, serviceLabel } from "@/lib/service-types";
@@ -61,6 +63,14 @@ export async function GET(_req: Request, { params }: RouteContext): Promise<Resp
  * the fields it carries (an omitted/null optional field clears that value).
  * Everything the mobile body does NOT carry — receipt, part brand/number,
  * warranty, oil details, symptoms/diagnosis, linked issue — is left untouched.
+ *
+ * The entry, its odometer reading and the reminder advance are saved in ONE
+ * transaction, like POST: a failure between them used to leave the mileage
+ * timeline or the reminder out of step with the entry.
+ *
+ * If the edit changes the odometer or the date and the new reading doesn't
+ * fit the readings around it → 400 `code: "odometer_suspect"`; send
+ * `"confirmOdometer": true` to save anyway.
  */
 export async function PATCH(req: Request, { params }: RouteContext): Promise<Response> {
   const auth = await apiAuth();
@@ -87,36 +97,60 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
       ? original.category
       : getServiceTypeById(input.serviceType)?.category ?? "routine";
 
-  await prisma.serviceEntry.update({
-    where: { id: entryId },
-    data: {
-      category,
-      serviceType: input.serviceType,
-      customLabel: input.serviceType === "custom" ? input.customLabel ?? null : null,
-      performedAt: input.performedAt,
-      odometer: input.odometer,
-      partsCost: input.partsCost ?? null,
-      laborCost: input.laborCost ?? null,
-      totalCost: input.totalCost ?? null,
-      diy: input.diy,
-      shopName: input.shopName ?? null,
-      notes: input.notes ?? null,
-    },
-  });
+  const readingChanged =
+    input.odometer !== original.odometer || input.performedAt.getTime() !== original.performedAt.getTime();
+  if (readingChanged && !input.confirmOdometer) {
+    const suspect = await findOdometerSuspect({
+      vehicleId,
+      miles: input.odometer,
+      recordedAt: input.performedAt,
+      source: "service",
+      ownSourceId: entryId,
+    });
+    if (suspect) return odometerSuspectResponse(suspect, input.odometer);
+  }
 
-  // Keep the linked odometer reading in step with the new date/mileage.
-  await prisma.odometerReading.updateMany({
-    where: { sourceId: entryId, source: "service" },
-    data: { miles: input.odometer, recordedAt: input.performedAt },
-  });
+  await prisma.$transaction(async (tx) => {
+    await tx.serviceEntry.update({
+      where: { id: entryId },
+      data: {
+        category,
+        serviceType: input.serviceType,
+        customLabel: input.serviceType === "custom" ? input.customLabel ?? null : null,
+        performedAt: input.performedAt,
+        odometer: input.odometer,
+        partsCost: input.partsCost ?? null,
+        laborCost: input.laborCost ?? null,
+        totalCost: input.totalCost ?? null,
+        diy: input.diy,
+        shopName: input.shopName ?? null,
+        notes: input.notes ?? null,
+      },
+    });
 
-  // Re-derive the matching reminders from the corrected history. Passing the
-  // entry as it was BEFORE the edit is what lets a fixed typo (185,540 ->
-  // 85,540) or a changed service type pull the reminder back.
-  await syncRemindersWithServiceHistory(vehicleId, {
-    before: { serviceType: original.serviceType, odometer: original.odometer, performedAt: original.performedAt },
-    after: { serviceType: input.serviceType, odometer: input.odometer, performedAt: input.performedAt },
-  });
+    // Keep the linked odometer reading in step with the new date/mileage
+    // (and create it if an older, half-finished save never did).
+    await syncOdometerMirror(tx, {
+      vehicleId,
+      source: "service",
+      sourceId: entryId,
+      miles: input.odometer,
+      recordedAt: input.performedAt,
+    });
+
+    // Re-derive the matching reminders from the corrected history, in the
+    // same transaction. Passing the entry as it was BEFORE the edit is what
+    // lets a fixed typo (185,540 -> 85,540) or a changed service type pull
+    // the reminder back.
+    await syncRemindersWithServiceHistory(
+      vehicleId,
+      {
+        before: { serviceType: original.serviceType, odometer: original.odometer, performedAt: original.performedAt },
+        after: { serviceType: input.serviceType, odometer: input.odometer, performedAt: input.performedAt },
+      },
+      tx,
+    );
+  }, WRITE_TRANSACTION);
 
   return Response.json({ ok: true });
 }
@@ -139,9 +173,12 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
   const entry = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
 
-  // Drop the linked odometer reading so we don't leave a dangling row.
-  await prisma.odometerReading.deleteMany({ where: { sourceId: entryId, source: "service" } });
-  await prisma.serviceEntry.delete({ where: { id: entryId } });
+  // Drop the linked odometer reading with the entry, in one transaction, so
+  // a failure can't leave a reading that points at nothing.
+  await prisma.$transaction([
+    prisma.odometerReading.deleteMany({ where: { sourceId: entryId, source: "service" } }),
+    prisma.serviceEntry.delete({ where: { id: entryId } }),
+  ]);
 
   // The entry is gone: any reminder that was counting from it must stop
   // (think of an entry logged on the wrong vehicle and then deleted).
