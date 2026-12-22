@@ -121,11 +121,15 @@ export async function runReminderSweep(now: Date = new Date()): Promise<SweepRes
         // Snoozed → skip.
         if (reminder.snoozedUntil && reminder.snoozedUntil > now) continue;
 
-        // Matching service entries drive the auto-advance merge inside the
-        // engine; pass an empty list here since reminders already carry
-        // lastDone* (the engine also handles the merge when given entries — a
-        // future refinement can pass them, but lastDone* is authoritative).
-        const computed = computeReminderStatus(reminder, [], milesForAlerts, now);
+        // NOTE: still an empty service history here; the sweep moves onto
+        // the shared loader (loadReminderStatuses) in the commit that
+        // reworks its dedupe.
+        const computed = computeReminderStatus(
+          reminder,
+          [],
+          { miles: milesForAlerts, confidence: estimate.confidence },
+          now,
+        );
 
         if (computed.status === "overdue" || computed.status === "due_soon") {
           // Occurrence key: the due target. Miles-based uses dueMiles; else date.

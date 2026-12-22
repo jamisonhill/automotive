@@ -2,12 +2,15 @@ import { resolveVehicleAccess } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { parseJsonBody, vehicleUpdateBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { computeReminderStatus, REMINDER_STATUS_RANK, reminderDetail } from "@/lib/reminders";
+import { odometerJson } from "@/lib/odometer";
+import { loadVehicleReminderStatus } from "@/lib/reminder-status";
+import { reminderJson } from "@/lib/reminders";
 import { buildTimeline } from "@/lib/timeline";
 
 /**
  * GET /api/v1/vehicles/:vehicleId → the vehicle-detail payload: the spec, the
- * current mileage / last MPG, every active reminder with its computed status,
+ * odometer (last reading + today's estimate) / last MPG, every active
+ * reminder with its computed status (see reminderJson for the fields),
  * and the merged activity timeline for this one vehicle. Any access level
  * (owner/member/viewer) can read; a stranger gets 404 (never 403 — don't leak
  * that the id exists). Auth: Bearer or cookie.
@@ -27,31 +30,17 @@ export async function GET(
   const vehicle = await prisma.vehicle.findUnique({
     where: { id: vehicleId },
     include: {
-      odometerReadings: { orderBy: { recordedAt: "desc" }, take: 1 },
       fuelEntries: { orderBy: { filledAt: "desc" }, take: 1 },
-      reminders: { where: { isActive: true } },
     },
   });
   if (!vehicle) return new Response("Not found", { status: 404 });
 
-  const currentMiles = vehicle.odometerReadings[0]?.miles ?? null;
   const lastMpg = vehicle.fuelEntries[0]?.tripMpg ?? null;
-  const now = new Date();
 
-  // Every active reminder with its status, worst-first, so the detail screen can
-  // list them all (the summary card only shows the single most-pressing one).
-  const rank = REMINDER_STATUS_RANK;
-  const reminders = vehicle.reminders
-    .map((r) => {
-      const computed = computeReminderStatus(r, [], currentMiles, now);
-      return {
-        id: r.id,
-        label: r.label,
-        status: computed.status,
-        detail: reminderDetail(computed.milesRemaining, computed.daysRemaining),
-      };
-    })
-    .sort((a, b) => rank[b.status] - rank[a.status]);
+  // Every active reminder with its status, worst-first, plus the odometer
+  // estimate they were computed from. Same loader as the garage list, the
+  // reminders list, the web and the email sweep.
+  const { odometer, reminders } = await loadVehicleReminderStatus(vehicleId, { activeOnly: true });
 
   const timeline = await buildTimeline([vehicleId], 50);
 
@@ -63,11 +52,13 @@ export async function GET(
       make: vehicle.make,
       model: vehicle.model,
       trim: vehicle.trim,
-      currentMiles,
+      // currentMiles (last valid reading), odometerReadAt, estimatedMiles,
+      // mileageIsEstimate, odometerConfidence — see odometerJson().
+      ...odometerJson(odometer),
       lastMpg,
       role: access.role,
     },
-    reminders,
+    reminders: reminders.map(reminderJson),
     timeline,
   });
 }

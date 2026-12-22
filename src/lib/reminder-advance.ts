@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { latestServiceEntry, mergeLastDone, type LastDone } from "@/lib/reminders";
 
 /*
  * advanceMatchingReminders — when a ServiceEntry is created or updated,
@@ -54,4 +55,31 @@ export async function advanceMatchingReminders(
     },
     data: { lastDoneAt: performedAt },
   });
+}
+
+/**
+ * The last-done to save on a NEW reminder: the more recent of what the caller
+ * supplied and the latest matching service entry already in the history.
+ *
+ * Why: a reminder created after the work was logged ("Oil change" added a
+ * month after the oil change entry) used to start with no last-done at all,
+ * so the phone and the emails treated it as "no data". Now it starts counting
+ * from the service that is already on file.
+ *
+ * With no service type, or no matching entry, the supplied values come back
+ * unchanged (possibly both null — "last done unknown").
+ */
+export async function initialLastDone(
+  vehicleId: string,
+  serviceType: string | null | undefined,
+  supplied: LastDone,
+  db: Prisma.TransactionClient | typeof prisma = prisma,
+): Promise<LastDone> {
+  if (!serviceType || serviceType === "custom") return supplied;
+  const entries = await db.serviceEntry.findMany({
+    where: { vehicleId, serviceType },
+    select: { performedAt: true, odometer: true },
+  });
+  const merged = mergeLastDone(supplied, latestServiceEntry(entries));
+  return { miles: merged.miles, at: merged.at };
 }

@@ -289,9 +289,13 @@ async function main() {
     200,
     (b) => b.reminders.length === 3,
   ).body.reminders;
+  // The original eleven fields plus the numeric/flag fields added so the
+  // phone can format reminders itself (see reminderJson in src/lib/reminders.ts).
   const reminderKeys = [
-    "detail", "id", "intervalMiles", "intervalMonths", "isActive", "label",
-    "lastDoneAt", "lastDoneMiles", "notes", "serviceType", "status",
+    "daysRemaining", "detail", "dueDate", "dueMiles", "id", "intervalMiles",
+    "intervalMonths", "isActive", "label", "lastDoneAt", "lastDoneMiles",
+    "lastDoneSource", "mileageIsEstimate", "milesRemaining", "needsLastDone",
+    "noDataReason", "notes", "odometerConfidence", "serviceType", "status", "trigger",
   ];
   check(
     "GET /reminders: each item has exactly the documented fields",
@@ -302,8 +306,24 @@ async function main() {
   const oilBefore = firstList.find((r) => r.id === oilReminder);
   check(
     "GET /reminders: Oil change starts overdue (due at 45,000, car at 50,000)",
-    oilBefore.status === "overdue" && oilBefore.detail === "overdue by 5000 mi",
+    // Overdue on BOTH sides: 5,000 mi past due and about 219 days past due
+    // (last done 400 days ago, 6-month interval). The text describes the side
+    // that is further past due at ~30 mi/day — here the date — and the
+    // numbers carry both.
+    oilBefore.status === "overdue" &&
+      oilBefore.dueMiles === 45000 &&
+      oilBefore.milesRemaining === -5000 &&
+      oilBefore.daysRemaining < -200 &&
+      oilBefore.trigger === "date" &&
+      oilBefore.detail === `overdue by ${Math.abs(oilBefore.daysRemaining)} d`,
     JSON.stringify(oilBefore),
+  );
+  const pausedInList = firstList.find((r) => r.id === pausedReminder);
+  check(
+    "GET /reminders: miles-only reminder 49,000 mi overdue reads with a thousands separator",
+    // Paused thing: every 1,000 mi, last done at 1 -> due at 1,001; car at 50,000.
+    pausedInList.detail === "overdue by 48,999 mi" && pausedInList.milesRemaining === -48999 && pausedInList.trigger === "miles",
+    JSON.stringify(pausedInList),
   );
   check(
     "GET /reminders: both overdue reminders come before anything else",
