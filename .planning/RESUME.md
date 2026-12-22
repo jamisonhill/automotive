@@ -1,21 +1,19 @@
 # Resume — Automotive (garage-app)
 
-**Paused:** 2026-12-22 · **Reason:** review fixes merged to `main`, not deployed
+**Paused:** 2026-12-22 · **Reason:** review fixes deployed 2026-12-22; follow-ups listed below
 **Phase/Task:** Pre-launch review fixes
 **Tree:** clean · **Branch:** `main`
 
 ## State
-- Production (owl-host-1) runs image 9ff31482: the Domelight release plus purchases and
-  the auth-header fix (2026-12-22). Live at domelight.obedworks.com and garage.obedworks.com.
+- Production (owl-host-1) runs image e8daf426 = `main` d79ee78 (2026-12-22). Live at domelight.obedworks.com and garage.obedworks.com.
 - `main` adds the review fixes (garage-mobile `docs/reviews/2026-12-22-pre-launch-review.md`):
   security hardening, household vehicles shared, one fuel and reminder math, odometer
-  checks, /support page. No schema change. NOT deployed.
+  checks, /support page. No schema change. Deployed.
 - Checks on `main`: check-mobile-api 320, check-account 143, check-purchases 59,
   check-reminders 49, check-household 15, `npm test` 48, `npm run test:reminders` 49.
 
 ## Next action
-1. Deploy `main` when Jamison says so (README, Deploy section; no migration).
-2. Not done from the review: App Store Server Notifications endpoint; quota on the web
+1. Not done from the review: App Store Server Notifications endpoint; quota on the web
    scan action; retry protection on service POST (needs a column); CI does not run the checks.
 
 ## Gotchas
