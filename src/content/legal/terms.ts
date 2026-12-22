@@ -15,9 +15,9 @@
  */
 export const TERMS_MARKDOWN = `# Domelight — Terms of Service
 
-**Last updated: December 20, 2026**
+**Last updated: December 22, 2026**
 
-These Terms are an agreement between you and Obed Works LLC, a North Carolina limited liability company ("Obed Works", "we", "us"), which makes Domelight. Domelight is an app for iPhone and iPad and a website at domelight.obedworks.com for keeping track of the vehicles in your household.
+These Terms are an agreement between you and Obed Works LLC, a North Carolina limited liability company ("Obed Works", "we", "us"), which makes Domelight. Domelight is an app for iPhone and a website at domelight.obedworks.com for keeping track of the vehicles in your household.
 
 ## 1. Acceptance
 
