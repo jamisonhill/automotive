@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 
 import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { prisma } from "@/lib/db";
-import { savePhotoUpload } from "@/lib/photos";
+import { checkImageUpload, savePhotoUpload } from "@/lib/photos";
+import { storage } from "@/lib/storage";
 
 /**
  * Photo service (A.6). Generalizes the old single Vehicle.photoPath /
@@ -22,6 +23,14 @@ export class PhotoAccessError extends Error {
   constructor() {
     super("You don't have access to that vehicle.");
     this.name = "PhotoAccessError";
+  }
+}
+
+/** The request itself is wrong (not a permissions problem). Routes answer 400. */
+export class PhotoValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PhotoValidationError";
   }
 }
 
@@ -55,6 +64,29 @@ export async function createPhoto(params: {
   const access = await resolveVehicleAccess(params.actorId, params.vehicleId);
   if (!access || !roleAtLeast(access.role, "member")) throw new PhotoAccessError();
 
+  // The photo may be attached to a service entry OR an issue (or neither),
+  // and that entry must belong to THIS vehicle. Without the check, anyone
+  // with a vehicle of their own could pass somebody else's service-entry id
+  // and plant a photo in that person's service history (the access check
+  // above only looked at the vehicle in the URL).
+  if (params.serviceEntryId && params.issueId) {
+    throw new PhotoValidationError("Attach a photo to a service entry or an issue, not both.");
+  }
+  if (params.serviceEntryId) {
+    const entry = await prisma.serviceEntry.findFirst({
+      where: { id: params.serviceEntryId, vehicleId: params.vehicleId },
+      select: { id: true },
+    });
+    if (!entry) throw new PhotoValidationError("That service entry doesn't belong to this vehicle.");
+  }
+  if (params.issueId) {
+    const issue = await prisma.issue.findFirst({
+      where: { id: params.issueId, vehicleId: params.vehicleId },
+      select: { id: true },
+    });
+    if (!issue) throw new PhotoValidationError("That issue doesn't belong to this vehicle.");
+  }
+
   // Idempotency: if this clientId already produced a photo for this vehicle,
   // return it. Cheap guard before we write the file at all.
   if (params.clientId) {
@@ -64,6 +96,11 @@ export async function createPhoto(params: {
     });
     if (existing) return { id: existing.id, deduped: true };
   }
+
+  // Type and size are checked BEFORE the file is copied into memory below.
+  // Throws UploadError (400 / 413), which the route turns into a JSON reply;
+  // it used to surface as a 500 after the whole file had been read.
+  checkImageUpload(params.file);
 
   const bytes = Buffer.from(await params.file.arrayBuffer());
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -145,26 +182,83 @@ export async function setPhotoCaption(actorId: string, photoId: string, caption:
   });
 }
 
-/** Reorder photos. Applies the given id order as sortOrder 0..n. Member+. */
+/**
+ * Reorder photos. Applies the given id order as sortOrder 0..n. Member+.
+ *
+ * EVERY id must be a photo of ONE vehicle, and the caller must have member
+ * access to that vehicle. The old code checked only the first id and then
+ * updated all of them, so putting one of your own photo ids first let you
+ * rewrite the order of anybody's photos.
+ *
+ * Throws PhotoAccessError (the route answers 404) if any id is unknown,
+ * belongs to a different vehicle, or the caller lacks access — the same
+ * answer in each case, so the reply doesn't reveal which ids exist.
+ */
 export async function reorderPhotos(actorId: string, orderedIds: string[]) {
-  if (orderedIds.length === 0) return;
-  // All must belong to the same vehicle the actor can write.
-  const first = orderedIds[0]!;
-  await requirePhotoAccess(actorId, first, "member");
+  // The same id listed twice is harmless; keep its first position.
+  const ids = [...new Set(orderedIds)];
+  if (ids.length === 0) return;
 
+  const photos = await prisma.photo.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, vehicleId: true },
+  });
+  // Fewer rows than ids means at least one id doesn't exist.
+  if (photos.length !== ids.length) throw new PhotoAccessError();
+  const vehicleId = photos[0]!.vehicleId;
+  if (photos.some((photo) => photo.vehicleId !== vehicleId)) throw new PhotoAccessError();
+
+  const access = await resolveVehicleAccess(actorId, vehicleId);
+  if (!access || !roleAtLeast(access.role, "member")) throw new PhotoAccessError();
+
+  // `vehicleId` is repeated in each update's WHERE as a last line of defense:
+  // even if the checks above were wrong, a row of another vehicle can't match.
   await prisma.$transaction(
-    orderedIds.map((id, i) =>
-      prisma.photo.update({ where: { id }, data: { sortOrder: i } }),
+    ids.map((id, position) =>
+      prisma.photo.updateMany({ where: { id, vehicleId }, data: { sortOrder: position } }),
     ),
   );
 }
 
-/** Delete a photo. Member+ (and the DB row); the file cleanup is best-effort. */
+/**
+ * Delete a photo: the database row AND the stored file. Member+.
+ *
+ * The file used to be left behind "for a reaper to sweep" — but no reaper
+ * exists, so a photo someone deleted (maybe because it showed something
+ * private) stayed on the server forever.
+ *
+ * Order: row first, then the file. If the row delete fails nothing is lost;
+ * if the file delete fails we are left with an orphaned file (logged), never
+ * a row pointing at a missing photo.
+ */
 export async function deletePhoto(actorId: string, photoId: string) {
   await requirePhotoAccess(actorId, photoId, "member");
-  await prisma.photo.delete({ where: { id: photoId } });
-  // NOTE: NAS file is left in place for now (cheap, and a reaper can sweep
-  // orphans). R2 migration adds delete-object here.
+  const photo = await prisma.photo.delete({
+    where: { id: photoId },
+    select: { storageKey: true, thumbKey: true },
+  });
+
+  const store = storage("photos");
+  for (const key of [photo.storageKey, photo.thumbKey]) {
+    if (!key) continue;
+    // Defense in depth: never let a tampered database value walk out of the
+    // storage folder ("../../something"). Same guard as account deletion.
+    if (key.includes("..") || key.startsWith("/") || key.includes("\\")) {
+      console.error("[photos] refusing to delete a suspicious storage key");
+      continue;
+    }
+    try {
+      // Could go wrong: another row still uses this exact file. Photo keys
+      // are unique among photos, but a vehicle's cover photo (photoPath)
+      // lives in the same folder — leave the file alone if one points at it.
+      const stillUsed = await prisma.vehicle.count({ where: { photoPath: key } });
+      if (stillUsed > 0) continue;
+      await store.delete(key);
+    } catch (error) {
+      // Best effort: the row is gone and the person's request succeeded.
+      console.error("[photos] could not delete a photo file:", error);
+    }
+  }
 }
 
 async function requirePhotoAccess(

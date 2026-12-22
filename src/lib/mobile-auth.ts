@@ -109,9 +109,31 @@ export class RefreshError extends Error {
 }
 
 /**
- * Rotate a refresh token. Returns a new pair. Enforces single-use and detects
- * reuse: presenting a token that was already rotated means it leaked, so the
- * entire family is revoked and the caller must log in again.
+ * How long after a refresh token is rotated we still accept it ONE more time
+ * as "the same phone asking again", instead of treating it as theft.
+ *
+ * Why this exists: the phone sends its refresh token, the server rotates it
+ * and answers with the new one — and the answer gets lost (tunnel, elevator,
+ * app suspended). The phone never saw the new token, so it retries with the
+ * only one it has. Without a grace window the server would call that "reuse
+ * of a rotated token", revoke the whole family, and sign the person out for
+ * nothing more than bad reception.
+ *
+ * The cost: someone who steals a refresh token and uses it within this window
+ * of the real phone is not detected by reuse detection. Keep it short.
+ */
+const REFRESH_REUSE_GRACE_MS = 60 * 1000; // 60 seconds
+
+/**
+ * Rotate a refresh token. Returns a new pair.
+ *
+ * Three outcomes for a token that is otherwise valid:
+ *  1. Never used            → mark it used and issue its successor (normal).
+ *  2. Used moments ago      → a retry after a lost response (or two requests
+ *                             sent at the same moment). Issue a fresh
+ *                             successor in the same family; revoke nothing.
+ *  3. Used longer ago       → it leaked. Revoke the entire family so both the
+ *                             thief and the real phone must sign in again.
  */
 export async function rotateRefreshToken(
   rawRefresh: string,
@@ -122,38 +144,78 @@ export async function rotateRefreshToken(
   if (!existing || existing.revokedAt) throw new RefreshError("invalid");
   if (existing.expiresAt <= new Date()) throw new RefreshError("expired");
 
-  // REUSE DETECTION: a token that was already rotated is being presented again.
-  // Treat as compromise — revoke the whole family and refuse.
-  if (existing.usedAt) {
-    await prisma.refreshToken.updateMany({
-      where: { familyId: existing.familyId, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-    throw new RefreshError("reused");
-  }
-
   const user = await prisma.user.findUnique({
     where: { id: existing.userId },
     select: { sessionEpoch: true },
   });
   if (!user) throw new RefreshError("invalid");
 
-  // Atomic rotate: mark this token used and mint the next in the same family.
-  const { raw, hash } = mintRefresh();
-  await prisma.$transaction([
-    prisma.refreshToken.update({
+  // ATOMIC CLAIM. "Mark it used, but only if nobody has used or revoked it
+  // yet" is ONE database statement, and the database tells us how many rows it
+  // changed. Two requests carrying the same token can both get this far, but
+  // only one of them can change the row: that one sees count 1, the other
+  // sees count 0. (The old code read usedAt first and wrote it afterwards, so
+  // two requests arriving together both saw "unused" and both rotated, and
+  // reuse detection never noticed.)
+  const now = new Date();
+  const claim = await prisma.refreshToken.updateMany({
+    where: { id: existing.id, usedAt: null, revokedAt: null },
+    data: { usedAt: now },
+  });
+
+  if (claim.count !== 1) {
+    // We did not win the claim: the token was already used (possibly a few
+    // milliseconds ago by a request racing this one) or was just revoked.
+    // Read the row again to see which, and when.
+    const current = await prisma.refreshToken.findUnique({
       where: { id: existing.id },
-      data: { usedAt: new Date() },
-    }),
-    prisma.refreshToken.create({
-      data: {
-        userId: existing.userId,
-        tokenHash: hash,
-        familyId: existing.familyId,
-        expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
-      },
-    }),
-  ]);
+      select: { usedAt: true, revokedAt: true },
+    });
+    if (!current || current.revokedAt || !current.usedAt) {
+      throw new RefreshError("invalid");
+    }
+
+    const usedAgoMs = now.getTime() - current.usedAt.getTime();
+    if (usedAgoMs > REFRESH_REUSE_GRACE_MS) {
+      // REUSE DETECTION: a token rotated a while ago is being presented again.
+      // Treat as compromise — revoke the whole family and refuse.
+      await prisma.refreshToken.updateMany({
+        where: { familyId: existing.familyId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      throw new RefreshError("reused");
+    }
+    // Inside the grace window: fall through and issue a fresh successor, the
+    // same as a first use. We cannot hand back the successor issued the first
+    // time because only its hash is stored, never the token itself.
+  }
+
+  // Mint the next token in the same family.
+  const { raw, hash } = mintRefresh();
+  await prisma.refreshToken.create({
+    data: {
+      userId: existing.userId,
+      tokenHash: hash,
+      familyId: existing.familyId,
+      expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
+    },
+  });
+
+  // Could go wrong: the family was revoked (logout, password reset, reuse
+  // detected by another request) in the instant between the claim above and
+  // the create. Then the token we just made must not survive. Check once more
+  // and take it back if so.
+  const familyRevoked = await prisma.refreshToken.findFirst({
+    where: { familyId: existing.familyId, revokedAt: { not: null } },
+    select: { id: true },
+  });
+  if (familyRevoked) {
+    await prisma.refreshToken.updateMany({
+      where: { familyId: existing.familyId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    throw new RefreshError("invalid");
+  }
 
   const accessToken = await signAccessToken(existing.userId, user.sessionEpoch);
   return { accessToken, refreshToken: raw };

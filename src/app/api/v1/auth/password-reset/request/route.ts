@@ -23,14 +23,14 @@ export async function POST(req: Request): Promise<Response> {
 
   // Per-IP hard limit → 429. Per-email limit is silent (still returns success)
   // so a limited request doesn't reveal anything.
-  if (ctx.ip) {
-    const ipLimit = rateLimit(`pwreset:req:ip:${ctx.ip}`, 10, 60 * 60 * 1000);
-    if (!ipLimit.ok) {
-      return Response.json(GENERIC, {
-        status: 429,
-        headers: { "Retry-After": String(ipLimit.retryAfterSeconds) },
-      });
-    }
+  // Always applied: a request with no known address shares the "unknown"
+  // bucket rather than skipping the limit (see ipRateLimitKey).
+  const ipLimit = rateLimit(`pwreset:req:ip:${ctx.ipKey}`, 10, 60 * 60 * 1000);
+  if (!ipLimit.ok) {
+    return Response.json(GENERIC, {
+      status: 429,
+      headers: { "Retry-After": String(ipLimit.retryAfterSeconds) },
+    });
   }
 
   let body: unknown;

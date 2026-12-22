@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 
-import type { StoreTransaction } from "./jws";
+import { environmentMayGrantPro, type StoreTransaction } from "./jws";
 import { STORE_PRODUCTS } from "./products";
 
 /**
@@ -29,7 +29,21 @@ export async function recordTransactions(
   let conflicts = 0;
   let unknownProducts = 0;
 
-  for (const transaction of transactions) {
+  // Process oldest first, so that when one request carries several receipts
+  // for the same purchase the newest is applied last and wins. "Newest" means:
+  // later purchase date; for the same purchase date, the copy Apple signed
+  // later (Apple re-signs a transaction when it is refunded); and if even that
+  // ties, a refund beats a non-refund. Without this, the order the app happened
+  // to list them in decided the outcome.
+  const time = (date: Date | null): number => date?.getTime() ?? 0;
+  const ordered = [...transactions].sort(
+    (a, b) =>
+      time(a.purchaseDate) - time(b.purchaseDate) ||
+      time(a.signedDate) - time(b.signedDate) ||
+      Number(a.revocationDate !== null) - Number(b.revocationDate !== null),
+  );
+
+  for (const transaction of ordered) {
     const kind = STORE_PRODUCTS[transaction.productId];
     if (!kind) {
       unknownProducts += 1;
@@ -73,10 +87,40 @@ export async function recordTransactions(
         if (!winner) throw err;
         if (winner.userId !== userId) conflicts += 1;
       }
-    } else if (transaction.purchaseDate >= existing.purchasedAt) {
-      // Same or newer receipt: take its word. (An older one arriving late is
-      // skipped so it can't roll a renewal or a refund back.)
-      await prisma.storePurchase.update({ where: { id: existing.id }, data: fields });
+    } else {
+      // We already have a row for this purchase. Update it only if this
+      // receipt is not older than what we recorded, AND it is not an attempt
+      // to undo a refund.
+      //
+      // The refund hole this closes: when Apple refunds a purchase it issues a
+      // new copy of the SAME transaction with `revocationDate` set — the
+      // purchase date does not change. The phone (or anyone who saved it)
+      // still has the earlier copy without a revocation date. The old rule
+      // was only "purchaseDate >= what we have", which that earlier copy
+      // passes, so sending it again wrote `revokedAt: null` and Pro came back.
+      //
+      // The rule now: once `revokedAt` is set, a receipt with no revocation
+      // date may replace it only if its purchase happened AFTER the refund —
+      // that is a genuinely new paid period (the person subscribed again;
+      // Apple reuses the original transaction ID within a subscription
+      // group). A copy of the refunded transaction always has a purchase date
+      // BEFORE the refund, so it can never qualify.
+      //
+      // All of it is in the WHERE of a single statement so that two requests
+      // arriving together (the refund and the stale copy) cannot interleave
+      // into the wrong answer.
+      const isRefund = transaction.revocationDate !== null;
+      await prisma.storePurchase.updateMany({
+        where: {
+          id: existing.id,
+          // An older receipt arriving late can't roll a renewal back.
+          purchasedAt: { lte: transaction.purchaseDate },
+          ...(isRefund
+            ? {}
+            : { OR: [{ revokedAt: null }, { revokedAt: { lt: transaction.purchaseDate } }] }),
+        },
+        data: fields,
+      });
     }
   }
 
@@ -94,15 +138,28 @@ export async function recordTransactions(
 export async function refreshPlanFromPurchases(userId: string, now: Date = new Date()): Promise<void> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { isFounder: true, planSource: true },
+    select: { isFounder: true, planSource: true, isReviewAccount: true },
   });
   if (!user || user.isFounder) return;
 
   const purchases = await prisma.storePurchase.findMany({
     where: { userId, revokedAt: null },
-    select: { expiresAt: true },
+    select: { expiresAt: true, environment: true },
   });
-  const active = purchases.filter((purchase) => purchase.expiresAt === null || purchase.expiresAt > now);
+  // Second line of defense for the Sandbox rule (the sync route already
+  // refuses such receipts before they are stored): a Sandbox or Xcode row
+  // that is in the table anyway — recorded before the rule existed, say —
+  // does not count toward Pro on the production server.
+  const isProductionServer = process.env.NODE_ENV === "production";
+  const active = purchases.filter(
+    (purchase) =>
+      (purchase.expiresAt === null || purchase.expiresAt > now) &&
+      environmentMayGrantPro({
+        environment: purchase.environment,
+        isProductionServer,
+        isReviewAccount: user.isReviewAccount,
+      }),
+  );
 
   if (active.length > 0) {
     // Lifetime (no expiry) beats any dated subscription; otherwise the latest end date.

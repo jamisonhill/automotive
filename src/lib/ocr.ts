@@ -85,6 +85,12 @@ export async function pumpOcr(
   // end to end with no API key, no cost, and no image leaving the machine.
   // Never set this in production: every scan would "read" the same numbers.
   if (process.env.OCR_TRANSPORT === "stub") {
+    // A way for the check scripts to see what happens when the model call
+    // FAILS (the quota reservation must be given back): an "image" whose
+    // bytes contain this marker makes the stub throw, like an API outage.
+    if (Buffer.from(imageBase64, "base64").includes("stub-ocr-please-fail")) {
+      throw new Error("Stub OCR failure requested by the test image.");
+    }
     return {
       gallons: 12.345,
       pricePerGallon: 3.459,

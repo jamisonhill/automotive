@@ -1,8 +1,10 @@
 import { RefreshError, rotateRefreshToken } from "@/lib/mobile-auth";
 
 // POST /api/v1/auth/refresh { refreshToken } → { accessToken, refreshToken }
-// Public. Rotates the refresh token; reuse of a rotated token revokes the whole
-// family and returns 401 (forces re-login).
+// Public. Rotates the refresh token. Presenting a token that was already
+// rotated revokes the whole family and returns 401 (forces re-login) — except
+// within about a minute of the rotation, when it is treated as a retry after a
+// lost response and simply answered with a fresh pair (see rotateRefreshToken).
 export async function POST(req: Request): Promise<Response> {
   let body: unknown;
   try { body = await req.json(); } catch {

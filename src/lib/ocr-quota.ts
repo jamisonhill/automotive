@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 import { getEffectivePlan, FREE_LIMITS, PRO_LIMITS } from "@/lib/entitlements";
 
@@ -28,9 +30,72 @@ export async function ocrUsage(userId: string): Promise<{
   return { used, limit, allowed: used < limit };
 }
 
-/** Record one consumed scan. Call only after a successful extraction. */
-export async function recordOcrScan(userId: string): Promise<void> {
-  await prisma.ocrUsage.create({ data: { userId } });
+export type OcrReservation =
+  | { ok: true; reservationId: string; used: number; limit: number }
+  | { ok: false; used: number; limit: number };
+
+/**
+ * Reserve one scan BEFORE calling the model, or report that the quota is used
+ * up.
+ *
+ * Why reserve first: the old flow was "count → slow model call → record". The
+ * model call takes seconds, so ten requests sent together all counted "0 of 3
+ * used", all passed, and all ten were scanned (and paid for). Here the count
+ * and the insert of the usage row happen together in one database
+ * transaction, so each request sees the rows of the ones before it and only
+ * as many as the quota allows get through. If the scan then fails, the caller
+ * gives the reservation back with releaseOcrScan().
+ *
+ * `used` in the result includes this reservation when ok is true.
+ *
+ * What could go wrong: two transactions collide and the database refuses one
+ * (SQLite "busy", or a serialization failure on Postgres). That is retried a
+ * few times; if it still fails the error is thrown and the route answers 500
+ * — nothing was reserved and nothing was scanned.
+ */
+export async function reserveOcrScan(userId: string): Promise<OcrReservation> {
+  const plan = await getEffectivePlan(userId);
+  const limit = plan === "pro" ? PRO_LIMITS.ocrScansPerMonth : FREE_LIMITS.ocrScansPerMonth;
+  const monthStart = startOfMonth(new Date());
+
+  const MAX_ATTEMPTS = 5;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await prisma.$transaction(
+        async (tx): Promise<OcrReservation> => {
+          const used = await tx.ocrUsage.count({
+            where: { userId, createdAt: { gte: monthStart } },
+          });
+          if (used >= limit) return { ok: false, used, limit };
+          const row = await tx.ocrUsage.create({ data: { userId }, select: { id: true } });
+          return { ok: true, reservationId: row.id, used: used + 1, limit };
+        },
+        // Serializable = "behave as if these transactions ran one after the
+        // other". It is the only level SQLite has; naming it keeps the
+        // guarantee if the database ever becomes Postgres, whose default
+        // level would let two transactions both count before either inserts.
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
+    } catch (error) {
+      if (attempt >= MAX_ATTEMPTS) throw error;
+      // Brief, slightly random pause so colliding requests don't retry in step.
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.random() * 30));
+    }
+  }
+}
+
+/**
+ * Give back a reservation made by reserveOcrScan — the scan failed, so it
+ * must not count against the person's quota. Best effort: if the delete
+ * itself fails the person is short one scan this month, which is logged but
+ * must not turn the failure reply into a crash.
+ */
+export async function releaseOcrScan(reservationId: string): Promise<void> {
+  try {
+    await prisma.ocrUsage.deleteMany({ where: { id: reservationId } });
+  } catch (error) {
+    console.error("[ocr-quota] could not release a scan reservation:", error);
+  }
 }
 
 /**

@@ -15,12 +15,12 @@ const BCRYPT_COST = 12;
 
 export async function POST(req: Request): Promise<Response> {
   const ctx = getRequestContext(req);
-  if (ctx.ip) {
-    const limit = rateLimit(`signup:ip:${ctx.ip}`, 10, 60 * 60 * 1000);
-    if (!limit.ok) {
-      return Response.json({ ok: false, message: "Too many attempts. Try later." },
-        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } });
-    }
+  // Always applied: a request with no known address shares the "unknown"
+  // bucket rather than skipping the limit (see ipRateLimitKey).
+  const limit = rateLimit(`signup:ip:${ctx.ipKey}`, 10, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return Response.json({ ok: false, message: "Too many attempts. Try later." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } });
   }
 
   let body: unknown;
