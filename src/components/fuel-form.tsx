@@ -74,9 +74,12 @@ export function FuelForm({
   const [pricePerGallon, setPricePerGallon] = useState<string>(
     defaults?.pricePerGallon != null ? String(defaults.pricePerGallon) : ""
   );
-  // Default octane to 87 — user almost always uses regular grade.
+  // Octane starts BLANK on a new entry. It used to default to "87", which
+  // was then saved with every fill-up whether or not the person had looked
+  // at it — so the octane column was full of 87s nobody had entered. A pump
+  // scan still fills it in when the photo shows the grade.
   const [octane, setOctane] = useState<string>(
-    defaults?.octane != null ? String(defaults.octane) : "87"
+    defaults?.octane != null ? String(defaults.octane) : ""
   );
   // The "When" field as the person sees it ("yyyy-mm-ddThh:mm" in THEIR time
   // zone). Starts empty on purpose: <LocalDateField> fills it in once the
