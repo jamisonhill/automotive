@@ -155,6 +155,16 @@ async function signUp(label) {
   return { email, token: result.body.accessToken, userId: result.body.user.id };
 }
 
+/** Like signUp, but also keeps the refresh token (the phone's long-lived credential). */
+async function signUpWithTokens(label) {
+  const email = `acct-${label}-${RUN}@example.com`;
+  const result = await call("POST", "/api/v1/auth/signup", { body: { email, password: PASSWORD } });
+  if (result.status !== 200 && result.status !== 201) {
+    throw new Error(`Signup failed for ${email}: ${show(result)}`);
+  }
+  return { email, token: result.body.accessToken, refreshToken: result.body.refreshToken, userId: result.body.user.id };
+}
+
 /** Create something through the API and return the response body, or throw. */
 async function mustCreate(what, urlPath, token, body) {
   const result = await call("POST", urlPath, { token, body });
@@ -993,6 +1003,41 @@ async function runChecks() {
       const allowedKeys = ["from", "to", "subject", "text", "html", "reply_to"];
       const unknownKeys = Object.keys(json ?? {}).filter((key) => !allowedKeys.includes(key));
       check("resend request: only documented fields are sent", unknownKeys.length === 0, unknownKeys.join(", "));
+
+      // A password reset must sign out phones too. A phone keeps a long-lived
+      // refresh token; if the reset left it usable, whoever holds that phone
+      // (or stole the token) could keep the account after the owner reset the
+      // password. Uses a brand-new account so nobody else's tokens are touched.
+      const resetUser = await signUpWithTokens("reset");
+      const mailBefore = resendRequests.length;
+      await call("POST", "/api/v1/auth/password-reset/request", { body: { email: resetUser.email } });
+      const resetMail = resendRequests.slice(mailBefore).find((r) => r.json?.to?.includes?.(resetUser.email));
+      const resetToken = /\/reset\?token=([^\s&]+)/.exec(resetMail?.json?.text ?? "")?.[1];
+      if (!resetToken) {
+        check("password reset: the reset email carried a token", false, resetMail?.raw?.slice(0, 200) ?? "no email");
+      } else {
+        const NEW_PASSWORD = "Check-account-reset-7kP!";
+        expect("before the reset, the access token works", await call("GET", "/api/v1/me", { token: resetUser.token }), 200);
+        expect(
+          "POST /auth/password-reset/confirm with the emailed token succeeds",
+          await call("POST", "/api/v1/auth/password-reset/confirm", { body: { token: decodeURIComponent(resetToken), password: NEW_PASSWORD } }),
+          200,
+          (b) => b.ok === true,
+        );
+        expect401("after the reset, the old access token is refused", await call("GET", "/api/v1/me", { token: resetUser.token }));
+        expect401(
+          "after the reset, the old refresh token is refused (the phone is signed out)",
+          await call("POST", "/api/v1/auth/refresh", { body: { refreshToken: resetUser.refreshToken } }),
+        );
+        expect401("after the reset, the old password no longer signs in", await call("POST", "/api/v1/auth/login", { body: { email: resetUser.email, password: PASSWORD } }));
+        const freshLogin = expect("after the reset, the new password signs in", await call("POST", "/api/v1/auth/login", { body: { email: resetUser.email, password: NEW_PASSWORD } }), 200, (b) => b.ok === true && b.refreshToken);
+        expect(
+          "a refresh token issued AFTER the reset works normally",
+          await call("POST", "/api/v1/auth/refresh", { body: { refreshToken: freshLogin.body.refreshToken } }),
+          200,
+          (b) => b.ok === true && b.accessToken,
+        );
+      }
     }
   }
 

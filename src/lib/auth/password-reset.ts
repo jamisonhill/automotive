@@ -16,7 +16,9 @@ import { hashToken, mintToken, truncateIpForStorage } from "@/lib/tokens";
  *  - Single-use + expiry: confirm() claims the token atomically (updateMany
  *    returning count === 1), so two concurrent requests can't both succeed.
  *  - Full revocation: confirm() bumps the user's sessionEpoch inside the same
- *    transaction, invalidating every existing session on every device.
+ *    transaction, invalidating every existing session on every device, AND
+ *    revokes every mobile refresh token (see the comment in confirm() on why
+ *    the epoch bump alone is not enough for phones).
  *  - No plaintext token at rest: only sha256(token) is stored.
  */
 
@@ -168,6 +170,20 @@ export async function confirmPasswordReset(
     await tx.passwordResetToken.updateMany({
       where: { userId: token.userId, usedAt: null },
       data: { usedAt: new Date() },
+    });
+
+    // Sign out every phone. The epoch bump above kills web cookies and the
+    // short-lived mobile ACCESS tokens, but a phone also holds a long-lived
+    // REFRESH token (a RefreshToken row). Refreshing mints a new access token
+    // at whatever the epoch is NOW, so without this line a stolen phone (or an
+    // attacker who took over the account) would simply refresh and carry on
+    // with the old password's session. Revoking the rows makes the next
+    // refresh fail with 401, which sends the app back to the sign-in screen.
+    // Done inside the transaction so the password and the sign-out can never
+    // disagree: either both happen or neither does.
+    await tx.refreshToken.updateMany({
+      where: { userId: token.userId, revokedAt: null },
+      data: { revokedAt: new Date() },
     });
 
     return user;
