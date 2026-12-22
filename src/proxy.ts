@@ -35,6 +35,8 @@ const PUBLIC_PATHS = new Set([
   // the login footer link straight to them).
   "/terms",
   "/privacy",
+  // Help page — the App Store listing's Support URL; must open without an account.
+  "/support",
   // Unauthenticated auth API (mobile + web). Listed individually on purpose:
   // NOT a blanket /api/v1/auth/* allowlist, because verify-email/resend needs
   // a valid session and must stay gated so the proxy sets a trusted x-user-id.

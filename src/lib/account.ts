@@ -194,7 +194,9 @@ export async function deleteAccount(userId: string): Promise<DeleteAccountResult
     return {
       ok: false,
       code: "owns_shared_household",
-      message: `Transfer or delete "${ownedWithMembers.name}" before deleting your account — others share it.`,
+      // Worded around what both the website and the iPhone app can do: the
+      // owner removes the other people (Household screen), then deletes.
+      message: `Other people share "${ownedWithMembers.name}". Remove them from the household before deleting your account.`,
     };
   }
 

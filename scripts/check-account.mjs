@@ -1170,7 +1170,7 @@ async function runChecks() {
       attempt = await submitDelete(erinCookie, PASSWORD);
       check(
         "web delete by a shared-household owner shows the readable refusal",
-        attempt.text.includes('Transfer or delete \\"Erin House\\" before deleting your account') && userExists(erin),
+        attempt.text.includes('Other people share \\"Erin House\\". Remove them from the household before deleting your account') && userExists(erin),
         attempt.text.slice(-250),
       );
       expect(
