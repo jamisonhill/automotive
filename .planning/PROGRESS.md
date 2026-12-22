@@ -55,7 +55,7 @@ Server side for the garage-mobile app. Built, not yet merged to `main`:
 - [x] Resend configured on the server (2026-12-20): a password reset and a reminder
       email were delivered; `owl-automotive-sweep.timer` enabled
 - [x] App Store purchases: receipt verification, StorePurchase table, `/api/v1/purchases/sync`
-      (`scripts/check-purchases.mjs`, 41 checks). Merged 2026-12-21, NOT deployed
+      (`scripts/check-purchases.mjs`, 41 checks). Merged 2026-12-21, deployed 2026-12-22 (image 7d9a3e8e)
 - [ ] App Store Server Notifications webhook (renewals / refunds without the app open)
 - [ ] Remove the unused RevenueCat webhook, `src/lib/revenuecat.ts` and `User.revenueCatId`
 

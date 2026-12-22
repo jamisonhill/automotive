@@ -1,6 +1,6 @@
 # Resume — Automotive (garage-app)
 
-**Paused:** 2026-12-21 · **Reason:** purchases endpoint merged, not deployed
+**Paused:** 2026-12-21 · **Reason:** purchases endpoint deployed 2026-12-22; nothing pending on the server
 **Phase/Task:** Post-deploy follow-ups
 **Tree:** clean · **Branch:** `main`
 
