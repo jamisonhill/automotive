@@ -15,7 +15,7 @@
  */
 export const PRIVACY_MARKDOWN = `# Domelight — Privacy Policy
 
-**Last updated: December 22, 2026**
+**Last updated: December 28, 2026**
 
 ## Who we are
 
@@ -37,6 +37,7 @@ Domelight is a vehicle record-keeping app for iPhone, with a website at domeligh
 - **Purchases:** if you buy Domelight Pro, a record of the purchase from Apple: its transaction identifier, which plan it is, and the dates it was bought, renews, ends or was refunded. Apple handles payment; we never receive or store your card details.
 - **Technical logs:** basic records of requests to our servers, such as IP address, time and the page or action requested. We use them to keep the service secure and working. When you ask for a password reset, we keep the IP address and browser details of that request with it for a short time, for security.
 - **Support:** if you write to us for help, your message and your email address.
+- **Feedback:** if you use Send Feedback, your message, the app version, and the kind of device you're using (your iPhone model and iOS version, or your browser and operating system). We don't attach your name, email address or account.
 
 ## How we use it
 
@@ -64,6 +65,7 @@ We share data only with the companies below, and only so they can provide their 
 - **Resend** delivers emails such as password resets, email verification and reminder emails.
 - **Anthropic** reads photos you choose to scan, as described above.
 - **Apple** processes Pro purchases.
+- **GitHub** stores the messages you send with Send Feedback.
 
 We may also disclose information if the law requires it, or to protect the rights and safety of our users and of Obed Works.
 
