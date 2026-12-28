@@ -15,10 +15,13 @@
  *   export DATABASE_URL="file:$PWD/.scratch/dev.sqlite" DATA_DIR="$PWD/.scratch/data" \
  *     SESSION_SECRET="dev-only-session-secret-dev-only-session-secret" \
  *     APP_PUBLIC_URL="http://localhost:3996" PUSH_TRANSPORT=stub \
- *     CRON_SECRET="dev-only-cron-secret" \
+ *     CRON_SECRET="dev-only-cron-secret" OCR_TRANSPORT=stub \
  *     EMAIL_PROVIDER=resend RESEND_API_KEY="re_test_stub_key_123" \
  *     RESEND_API_BASE="http://127.0.0.1:3995"
  *   npx next dev -p 3996
+ *
+ * OCR_TRANSPORT=stub keeps scans on this machine. Without it the web scan
+ * limit checks are skipped, so they can never spend real Anthropic money.
  *
  * Then run:
  *
@@ -483,10 +486,10 @@ async function webLogin(email) {
  * Returns { status, headers, text } — text is React's streamed reply, in
  * which the action's return value appears as JSON.
  */
-async function callAction(pagePath, cookie, actionId, form) {
+async function callAction(pagePath, cookie, actionId, form, ip = RUN_IP) {
   const response = await fetch(`${API}${pagePath}`, {
     method: "POST",
-    headers: { Cookie: cookie, "Next-Action": actionId, Accept: "text/x-component", "cf-connecting-ip": RUN_IP },
+    headers: { Cookie: cookie, "Next-Action": actionId, Accept: "text/x-component", "cf-connecting-ip": ip },
     body: form,
     redirect: "manual",
   });
@@ -1231,11 +1234,11 @@ async function runChecks() {
   if (!actionIds.extractPumpData || !actionIds.grantAiConsentAction) {
     skip("fuel form consent actions", "could not find the action ids in the page scripts (works against `next dev`)");
   } else {
-    const scan = async () => {
+    const scan = async ({ bytes = randomBytes(64), type = "image/jpeg", ip } = {}) => {
       const form = new FormData();
-      form.append("1_photo", new Blob([randomBytes(64)], { type: "image/jpeg" }), "pump.jpg");
+      form.append("1_photo", new Blob([bytes], { type }), "pump.jpg");
       form.append("0", JSON.stringify(["$K1"]));
-      return callAction(fuelPagePath, carolCookie, actionIds.extractPumpData, form);
+      return callAction(fuelPagePath, carolCookie, actionIds.extractPumpData, form, ip);
     };
     let scanResult = await scan();
     check(
@@ -1253,6 +1256,53 @@ async function runChecks() {
       !scanResult.text.includes("ai_consent_required") && (scanResult.text.includes('"ok":true') || scanResult.text.includes('"ok":false')),
       scanResult.text.slice(-200),
     );
+
+    // Scan limits. The web shares the phone's monthly quota (free: 3) and its
+    // hourly limit per IP address. Only run against the stub: these checks
+    // send dozens of scans, which would cost money against the real model.
+    if (!scanResult.text.includes("Stub Station") || !hasDatabase) {
+      skip("web scan quota and rate limit", "start the server with OCR_TRANSPORT=stub and set SCRATCH_DB");
+    } else {
+      const carolScans = `userId = ${literal(carol.userId)}`;
+      const succeeded = (result) => result.text.includes('"ok":true');
+      const outOfScans = (result) => result.text.includes("used all 3 of your scans");
+      check("web scan: a successful scan is recorded against the quota", count("OcrUsage", carolScans) === 1);
+      sql(`DELETE FROM OcrUsage WHERE ${carolScans};`); // start the month over
+
+      const failed = await scan({ bytes: Buffer.from("stub-ocr-please-fail") });
+      check("web scan: a scan the model fails on uses none of the quota", failed.text.includes('"ok":false') && count("OcrUsage", carolScans) === 0, failed.text.slice(-200));
+      const wrongType = await scan({ type: "text/plain" });
+      check("web scan: a refused file type uses none of the quota", wrongType.text.includes("Unsupported image type") && count("OcrUsage", carolScans) === 0, wrongType.text.slice(-200));
+
+      // All at once: the reservation must hold when requests race each other.
+      const burst = await Promise.all(Array.from({ length: 10 }, () => scan()));
+      check(
+        "web scan: 10 sent at once on a free account, exactly 3 succeed and 7 are out of scans",
+        burst.filter(succeeded).length === 3 && burst.filter(outOfScans).length === 7 && count("OcrUsage", carolScans) === 3,
+        `${burst.filter(succeeded).length} ok, ${burst.filter(outOfScans).length} refused, ${count("OcrUsage", carolScans)} rows`,
+      );
+
+      // The same account on the phone API is out of scans too.
+      const phoneForm = new FormData();
+      phoneForm.append("file", new Blob([randomBytes(64)], { type: "image/jpeg" }), "scan.jpg");
+      const phoneScan = await fetch(`${API}/api/v1/ocr/fuel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${carol.token}`, "cf-connecting-ip": RUN_IP },
+        body: phoneForm,
+      });
+      check("web and phone scans share one quota (phone is 402 after 3 web scans)", phoneScan.status === 402, `status ${phoneScan.status}`);
+
+      // Hourly limit, from an address of its own so nothing else is throttled.
+      const busyIp = `busy-scan-${RUN}`;
+      const hourly = [];
+      for (let i = 0; i < 31; i += 1) hourly.push(await scan({ ip: busyIp }));
+      check(
+        "web scan: the 31st scan in an hour from one address is rate-limited",
+        hourly.slice(0, 30).every(outOfScans) && hourly[30].text.includes("Too many scans"),
+        hourly[30].text.slice(-200),
+      );
+    }
+
     const fuelHtmlAfter = await (await fetch(`${API}${fuelPagePath}`, { headers: { Cookie: carolCookie } })).text();
     check("fuel form (with consent): no longer shows the 'we'll ask' note", !fuelHtmlAfter.includes("ask before your first photo is sent anywhere"));
     await postPageForm("/account", carolCookie, 'value="aiScanning"', {});
