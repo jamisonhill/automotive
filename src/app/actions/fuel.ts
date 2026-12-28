@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { hasAiConsent } from "@/lib/account";
@@ -13,12 +14,15 @@ import {
   saveNewFuelEntry,
 } from "@/lib/fuel";
 import { pumpOcr, type PumpOcrResult } from "@/lib/ocr";
+import { releaseOcrScan, reserveOcrScan } from "@/lib/ocr-quota";
 import {
   findOdometerSuspect,
   odometerConfirmed,
   odometerSuspectFormState,
 } from "@/lib/odometer-check";
 import { requireVehicleOwnership } from "@/lib/queries";
+import { rateLimit } from "@/lib/rate-limit";
+import { clientIpFromHeaders, ipRateLimitKey } from "@/lib/request-context";
 import { requireUserId } from "@/lib/session";
 import {
   fuelSchema,
@@ -166,6 +170,11 @@ export async function deleteFuelEntry(vehicleId: string, entryId: string) {
 // this returns `code: "ai_consent_required"` and NOTHING is sent anywhere; the
 // fuel form turns that into its consent step. Enforced here on the server, not
 // just in the form, so a stale tab or a hand-made request can't skip it.
+//
+// Each scan costs real money, so the web follows the same limits as the phone:
+// one shared monthly quota per person (free 3 / Pro 200, see lib/ocr-quota)
+// and one shared hourly limit per IP address. Scanning on both devices draws
+// from the same allowance.
 // -----------------------------------------------------------------------------
 export async function extractPumpData(formData: FormData): Promise<
   | { ok: true; data: PumpOcrResult }
@@ -182,6 +191,13 @@ export async function extractPumpData(formData: FormData): Promise<
       code: "ai_consent_required",
       error: "Scanning sends your photo to Anthropic. Allow scanning to use it.",
     };
+  }
+
+  // Burst limit per IP address. The key and numbers match POST
+  // /api/v1/ocr/fuel, so the website and the phone app share one budget.
+  const ipKey = ipRateLimitKey(clientIpFromHeaders(await headers()));
+  if (!rateLimit(`ocr:ip:${ipKey}`, 30, 60 * 60 * 1000).ok) {
+    return { ok: false, error: "Too many scans. Try again later, or type the numbers in." };
   }
 
   const file = formData.get("photo");
@@ -208,12 +224,26 @@ export async function extractPumpData(formData: FormData): Promise<
     };
   }
 
+  // Reserve one scan BEFORE the paid model call. Counting and recording happen
+  // in one transaction, so several requests sent at once can't all slip under
+  // the limit. This comes after the file checks so a bad file costs nothing.
+  const reservation = await reserveOcrScan(userId);
+  if (!reservation.ok) {
+    return {
+      ok: false,
+      error: `You've used all ${reservation.limit} of your scans for this month. You can still type the numbers in.`,
+    };
+  }
+
   try {
     const buffer = Buffer.from(await file.arrayBuffer());
     const base64 = buffer.toString("base64");
     const result = await pumpOcr(base64, mediaType);
     return { ok: true, data: result };
   } catch (err) {
+    // The scan failed (model outage, unreadable reply), so give the
+    // reservation back: a failure must not use up someone's quota.
+    await releaseOcrScan(reservation.reservationId);
     const message = err instanceof Error ? err.message : "OCR failed.";
     return { ok: false, error: message };
   }
