@@ -8,3 +8,4 @@ Bug reports and feature requests for this project. Filed via the NAS bug-reporti
 
 ## Feature Requests
 - [x] 1. **[Settings]** — Just a test. Delete it when seen. _(priority: low · v1.0.0 1 · iOS 27.4 · iPhone16,1 · 2026-12-22 · fb-4deaba53)_
+- [ ] 2. **[Settings]** — Can you make it possible to choose which of the photos to use as the primary photo on the garage main page? _(priority: low · v1.0.0 2 · iOS 27.4 · iPhone16,1 · 2026-12-29 · fb-b19b39de)_
