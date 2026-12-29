@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { LegalFooter } from "@/components/legal-footer";
+import { authPagePath, safeInviteReturn } from "@/lib/invite-return";
 import { getSession } from "@/lib/session";
 
 /*
@@ -31,15 +32,18 @@ export const metadata = {
 };
 
 interface LoginPageProps {
-  searchParams: Promise<{ error?: string; reset?: string; deleted?: string }>;
+  searchParams: Promise<{ error?: string; reset?: string; deleted?: string; next?: string }>;
 }
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
-  const session = await getSession();
-  if (session) redirect("/");
-
   // searchParams is a Promise in Next 16 — await before reading.
-  const { error, reset, deleted } = await searchParams;
+  const { error, reset, deleted, next: requestedNext } = await searchParams;
+
+  // `?next=` brings someone back to an invite link; see lib/invite-return.ts.
+  const next = safeInviteReturn(requestedNext);
+
+  const session = await getSession();
+  if (session) redirect(next ?? "/");
 
   // `?reset=requested` is where the forgot-password form lands. The wording
   // is deliberately "if an account exists…": it must read the same whether
@@ -82,8 +86,20 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         </p>
       )}
 
+      {next && (
+        <p
+          className="mb-4 rounded-md border border-border-subtle bg-bg-elevated p-3 text-sm text-fg-primary"
+          role="status"
+        >
+          Sign in to see your household invite. You can accept it next.
+        </p>
+      )}
+
       <Card className="p-6">
         <form action={signIn} className="space-y-4">
+          {/* Carries the invite through the form; checked again in the action. */}
+          {next && <input type="hidden" name="next" value={next} />}
+
           <Field label="Email" htmlFor="email" required>
             <Input
               id="email"
@@ -128,7 +144,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
       <p className="mt-6 text-center text-sm text-fg-secondary">
         Don&apos;t have an account?{" "}
-        <Link href="/signup" className="text-accent hover:underline">
+        <Link href={authPagePath("/signup", { next })} className="text-accent hover:underline">
           Sign up
         </Link>
       </p>

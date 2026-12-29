@@ -11,6 +11,7 @@ import { checkPasswordInConstantTime } from "@/lib/account";
 import { prisma } from "@/lib/db";
 import { sendVerificationEmail } from "@/lib/auth/email-verification";
 import { requestPasswordReset } from "@/lib/auth/password-reset";
+import { authPagePath, safeInviteReturn } from "@/lib/invite-return";
 import { rateLimit } from "@/lib/rate-limit";
 import { clientIpFromHeaders, ipRateLimitKey } from "@/lib/request-context";
 import {
@@ -54,7 +55,7 @@ const BCRYPT_COST = 12;
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
-const TOO_MANY = encodeURIComponent("Too many attempts. Try again later.");
+const TOO_MANY = "Too many attempts. Try again later.";
 
 /**
  * The per-IP part of a rate-limit key for the current request. Never empty:
@@ -74,12 +75,15 @@ function emailKeyFor(email: string): string {
 // signUp
 // -----------------------------------------------------------------------------
 export async function signUp(formData: FormData) {
+  // Set when they came from an invite link: where to go back to afterwards.
+  // Checked here because a hidden form field can hold anything.
+  const next = safeInviteReturn(formData.get("next"));
   const parsed = signupSchema.safeParse(formDataToObject(formData));
   if (!parsed.success) {
     // First error wins for the redirect — full per-field errors will come
     // in 9b when the page can render them inline.
     const message = parsed.error.issues[0]?.message ?? "Invalid input";
-    redirect(`/signup?error=${encodeURIComponent(message)}`);
+    redirect(authPagePath("/signup", { error: message, next }));
   }
 
   const { email, password } = parsed.data;
@@ -91,9 +95,9 @@ export async function signUp(formData: FormData) {
   // (10 an hour per IP) so both front ends share one budget, plus 5 an hour
   // for any single email address.
   const ipLimit = rateLimit(`signup:ip:${await currentIpKey()}`, 10, ONE_HOUR_MS);
-  if (!ipLimit.ok) redirect(`/signup?error=${TOO_MANY}`);
+  if (!ipLimit.ok) redirect(authPagePath("/signup", { error: TOO_MANY, next }));
   const emailLimit = rateLimit(`signup:email:${emailKeyFor(email)}`, 5, ONE_HOUR_MS);
-  if (!emailLimit.ok) redirect(`/signup?error=${TOO_MANY}`);
+  if (!emailLimit.ok) redirect(authPagePath("/signup", { error: TOO_MANY, next }));
 
   const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
 
@@ -114,9 +118,10 @@ export async function signUp(formData: FormData) {
       err.code === "P2002"
     ) {
       redirect(
-        `/signup?error=${encodeURIComponent(
-          "An account with that email already exists"
-        )}`
+        authPagePath("/signup", {
+          error: "An account with that email already exists",
+          next,
+        }),
       );
     }
     throw err;
@@ -133,7 +138,7 @@ export async function signUp(formData: FormData) {
   }
 
   await setSessionCookie(userId, epoch);
-  redirect("/");
+  redirect(next ?? "/");
 }
 
 // -----------------------------------------------------------------------------
@@ -184,17 +189,19 @@ export async function requestPasswordResetAction(formData: FormData) {
 // signIn
 // -----------------------------------------------------------------------------
 export async function signIn(formData: FormData) {
+  // Set when they came from an invite link (see signUp).
+  const next = safeInviteReturn(formData.get("next"));
   const parsed = loginSchema.safeParse(formDataToObject(formData));
   if (!parsed.success) {
     const message = parsed.error.issues[0]?.message ?? "Invalid input";
-    redirect(`/login?error=${encodeURIComponent(message)}`);
+    redirect(authPagePath("/login", { error: message, next }));
   }
 
   const { email, password } = parsed.data;
 
   // Single generic error message for both "no user" and "wrong password" so
   // the login form can't be used to probe which emails are registered.
-  const GENERIC = encodeURIComponent("Invalid email or password");
+  const GENERIC = "Invalid email or password";
 
   // Rate limits — the web form had none, so passwords could be guessed here
   // as fast as the server could answer. Same keys and numbers as the mobile
@@ -205,9 +212,9 @@ export async function signIn(formData: FormData) {
   // Counted for every attempt, whether or not the account exists, so being
   // limited says nothing about which emails are registered.
   const ipLimit = rateLimit(`login:ip:${await currentIpKey()}`, 20, ONE_HOUR_MS);
-  if (!ipLimit.ok) redirect(`/login?error=${TOO_MANY}`);
+  if (!ipLimit.ok) redirect(authPagePath("/login", { error: TOO_MANY, next }));
   const emailLimit = rateLimit(`login:email:${emailKeyFor(email)}`, 10, FIFTEEN_MINUTES_MS);
-  if (!emailLimit.ok) redirect(`/login?error=${TOO_MANY}`);
+  if (!emailLimit.ok) redirect(authPagePath("/login", { error: TOO_MANY, next }));
 
   const user = await prisma.user.findUnique({
     where: { email },
@@ -220,11 +227,11 @@ export async function signIn(formData: FormData) {
   // "lookup hit + bcrypt compare (slow)" to learn which emails have accounts.
   const ok = await checkPasswordInConstantTime(password, user?.passwordHash);
   if (!user || !ok) {
-    redirect(`/login?error=${GENERIC}`);
+    redirect(authPagePath("/login", { error: GENERIC, next }));
   }
 
   await setSessionCookie(user.id, user.sessionEpoch);
-  redirect("/");
+  redirect(next ?? "/");
 }
 
 // -----------------------------------------------------------------------------
