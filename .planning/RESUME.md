@@ -9,7 +9,9 @@
 - `main` adds the review fixes (garage-mobile `docs/reviews/2026-12-22-pre-launch-review.md`):
   security hardening, household vehicles shared, one fuel and reminder math, odometer
   checks, /support page. Deployed 2026-12-22.
-- Production runs image 4fb769bf = `main` c2c59c4 (2026-12-28): web scan limits, service detail API,
+- Report #3 is part done: the invite link fix is live (5169283, image b00ffb4a, 2026-12-29). Still
+  open in it: choosing which vehicles are shared, share-back, and changing permissions.
+- Earlier, image 4fb769bf = `main` c2c59c4 (2026-12-28): web scan limits, service detail API,
   `POST /api/webhooks/app-store`, quieter sweep log, 1.0 legal wording.
 - Checks on `main`: check-mobile-api 430, check-account 151, check-purchases 120,
   check-reminders 49, check-household 15, `npm test` 78, `npm run test:reminders` 49.
