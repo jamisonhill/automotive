@@ -4,6 +4,7 @@ import { accessibleVehicleWhere } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { canAddVehicle } from "@/lib/entitlements";
+import { parseStoredGroups, visibleGroups } from "@/lib/garage-groups";
 import { householdIdForNewVehicle } from "@/lib/households";
 import { odometerJson } from "@/lib/odometer";
 import { loadReminderStatuses } from "@/lib/reminder-status";
@@ -13,7 +14,8 @@ import { pickNextDue, reminderJson } from "@/lib/reminders";
  * GET /api/v1/vehicles → the caller's garage as VehicleSummary[] (owned +
  * household + shared). Each row is pre-computed for the Garage home card:
  * the odometer (last reading + today's estimate), last MPG, and the single
- * most-pressing reminder. Auth:
+ * most-pressing reminder. `groups` is this person's own grouping of the list
+ * (see lib/garage-groups.ts); older apps ignore it. Auth:
  * Bearer (mobile) or cookie (web).
  */
 export async function GET(): Promise<Response> {
@@ -61,7 +63,10 @@ export async function GET(): Promise<Response> {
     };
   });
 
-  return Response.json({ vehicles: summaries });
+  const user = await prisma.user.findUnique({ where: { id: auth.userId }, select: { garageGroups: true } });
+  const groups = visibleGroups(parseStoredGroups(user?.garageGroups), summaries.map((v) => v.id));
+
+  return Response.json({ vehicles: summaries, groups });
 }
 
 /**

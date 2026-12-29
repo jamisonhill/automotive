@@ -1,6 +1,7 @@
 import type { Readable } from "node:stream";
 
 import { prisma } from "@/lib/db";
+import { parseStoredGroups } from "@/lib/garage-groups";
 import {
   buildDatasetCsv,
   EXPORT_DATASETS,
@@ -249,9 +250,9 @@ function buildReadme(params: {
     "    This file.",
     "",
     "data.json",
-    "    Every record in one JSON file: your account (email, created date) and",
-    "    each vehicle with its baseline, odometer readings, fuel entries,",
-    "    service entries, reminders, issues, tire sets (with tread-depth logs),",
+    "    Every record in one JSON file: your account (email, created date,",
+    "    garage groups) and each vehicle with its baseline, odometer readings,",
+    "    fuel entries, service entries, reminders, issues, tire sets (with tread-depth logs),",
     "    tire-pressure logs and photo details. Every record keeps its id, so",
     "    links between records still work — for example an issue's",
     "    resolvedServiceEntryId is the id of a service entry, and a pressure",
@@ -298,7 +299,7 @@ export async function buildAccountExport(
   const user = await prisma.user.findUnique({
     where: { id: userId },
     // An explicit list: never the password hash, tokens or billing fields.
-    select: { email: true, displayName: true, createdAt: true },
+    select: { email: true, displayName: true, createdAt: true, garageGroups: true },
   });
   if (!user) return null;
 
@@ -358,6 +359,8 @@ export async function buildAccountExport(
         email: user!.email,
         displayName: user!.displayName,
         createdAt: user!.createdAt,
+        // How this person groups their garage list; empty when they don't.
+        garageGroups: parseStoredGroups(user!.garageGroups),
       },
       vehicles: describedVehicles,
       missingFiles,

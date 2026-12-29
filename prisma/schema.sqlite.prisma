@@ -84,6 +84,10 @@ model User {
   // --- Sharing (A.4/A.5) ----------------------------------------------------
   // Shown to other household members instead of the raw email.
   displayName     String?
+  // How THIS person groups the garage list: JSON [{ name, vehicleIds }], in
+  // order. Per person, not per vehicle: "the cars I drive" differs between two
+  // people sharing the same cars. null = no groups. See lib/garage-groups.ts.
+  garageGroups    String?
   ownedHouseholds Household[]           @relation("HouseholdOwner")
   memberships     HouseholdMembership[]
   vehicleShares   VehicleShare[]

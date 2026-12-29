@@ -1407,6 +1407,24 @@ async function main() {
     const order = async (path, token) => (await call("GET", path, { token })).body.photos.map((photo) => photo.id).join(",");
     const reorder = (token, orderedIds) => call("POST", "/api/v1/photos/reorder", { token, body: { orderedIds } });
 
+    // Garage groups: each person's own, holding only cars they can see.
+    const putGroups = (token, groups) => call("PUT", "/api/v1/garage/groups", { token, body: { groups } });
+    const groupsOf = async (token) => JSON.stringify((await call("GET", "/api/v1/vehicles", { token })).body.groups);
+    expect401("PUT /garage/groups without a token is 401", await putGroups(null, []));
+    check("GET /vehicles starts with no groups", (await groupsOf(stranger.token)) === "[]");
+    expect(
+      "PUT /garage/groups saves, trims names, and drops cars the person can't see and repeats",
+      await putGroups(stranger.token, [{ name: " Mine ", vehicleIds: [strangerCar, vehicleId, strangerCar] }, { name: "Kids", vehicleIds: [strangerCar] }]),
+      200,
+      (b) => JSON.stringify(b.groups) === JSON.stringify([{ name: "Mine", vehicleIds: [strangerCar] }, { name: "Kids", vehicleIds: [] }]),
+    );
+    check("side effect: GET /vehicles returns the groups in order", (await groupsOf(stranger.token)) === JSON.stringify([{ name: "Mine", vehicleIds: [strangerCar] }, { name: "Kids", vehicleIds: [] }]));
+    check("side effect: nobody else's groups changed", (await groupsOf(owner.token)) === "[]");
+    expect400("PUT /garage/groups with the same name twice is 400", await putGroups(stranger.token, [{ name: "Mine", vehicleIds: [] }, { name: "mine ", vehicleIds: [] }]));
+    expect400("PUT /garage/groups with a blank name is 400", await putGroups(stranger.token, [{ name: "  ", vehicleIds: [] }]));
+    check("side effect: refused saves left the groups alone", (await groupsOf(stranger.token)).includes("Kids"));
+    expect("PUT /garage/groups with an empty list removes them", await putGroups(stranger.token, []), 200, (b) => b.groups.length === 0);
+
     expectNoAccess("POST /photos to a vehicle you have no access to is 404", await add(photosPath, stranger.token, "intruder"));
     expect401("POST /photos/reorder without a token is 401", await reorder(null, [p1, p2]));
 
