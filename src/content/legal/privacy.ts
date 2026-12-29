@@ -15,7 +15,7 @@
  */
 export const PRIVACY_MARKDOWN = `# Domelight — Privacy Policy
 
-**Last updated: December 28, 2026**
+**Last updated: December 29, 2026**
 
 ## Who we are
 
@@ -47,7 +47,7 @@ To provide the service: to store and show your records, work out fuel economy an
 
 If you invite people to a household, they can see the vehicles and history you share with them, and depending on the role you give them they can add or change records. Nobody else using Domelight can see your data.
 
-When you join a household, the vehicles you own are shared with its members until you leave. Records and photos you add to a vehicle that someone else shares with you belong to that vehicle, and stay with it if you later delete your account.
+When you create or join a household, you choose which of your vehicles to share with it. Everyone in the household can see those vehicles and their history; the rest stay private. You can stop sharing a vehicle at any time, and all of yours stop being shared when you leave. Records and photos you add to a vehicle that someone else shares with you belong to that vehicle, and stay with it if you later delete your account.
 
 ## AI scanning
 

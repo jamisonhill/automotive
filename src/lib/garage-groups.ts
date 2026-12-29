@@ -48,6 +48,25 @@ export function visibleGroups(groups: GarageGroup[], accessibleIds: Iterable<str
   }));
 }
 
+/**
+ * Put hidden vehicles back into the groups they were in. The app never sees
+ * hidden cars, so the groups it saves leave them out; without this, hiding a
+ * car and then editing any group would lose its place. If the group was
+ * renamed or deleted, the car comes back ungrouped.
+ */
+export function keepHiddenMembers(
+  saved: GarageGroup[],
+  previous: GarageGroup[],
+  hiddenIds: Iterable<string>,
+): GarageGroup[] {
+  const hidden = new Set(hiddenIds);
+  return saved.map((group) => {
+    const before = previous.find((old) => nameKey(old.name) === nameKey(group.name));
+    const kept = before?.vehicleIds.filter((id) => hidden.has(id) && !group.vehicleIds.includes(id)) ?? [];
+    return { name: group.name, vehicleIds: [...group.vehicleIds, ...kept] };
+  });
+}
+
 /** Read the stored JSON. Anything unreadable counts as "no groups": losing a
  *  grouping is a nuisance, but a garage that won't load is a broken app. */
 export function parseStoredGroups(stored: string | null | undefined): GarageGroup[] {

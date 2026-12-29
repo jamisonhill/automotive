@@ -51,6 +51,37 @@ export function roleAtLeast(role: VehicleRole, min: VehicleRole): boolean {
   return RANK[role] >= RANK[min];
 }
 
+/** The relations `roleOnVehicle` needs, for an `include` or `select`. */
+export function roleRelations(actorId: string) {
+  return {
+    household: {
+      select: { memberships: { where: { userId: actorId }, select: { role: true } } },
+    },
+    shares: { where: { userId: actorId }, select: { role: true } },
+  };
+}
+
+/**
+ * The actor's strongest role on a vehicle they already have access to.
+ *
+ * Only the person who added the vehicle is its "owner". Running the HOUSEHOLD
+ * doesn't make someone the owner of other people's cars: until 2026-12-29 it
+ * did, which let them edit or remove a car that wasn't theirs. In a household
+ * the owner counts as a "member" here, so they can view and log like anyone.
+ */
+export function roleOnVehicle(
+  vehicle: {
+    userId: string;
+    household: { memberships: { role: string }[] } | null;
+    shares: { role: string }[];
+  },
+  actorId: string,
+): VehicleRole {
+  if (vehicle.userId === actorId) return "owner";
+  const granted = [vehicle.household?.memberships[0]?.role, vehicle.shares[0]?.role];
+  return granted.some((role) => role === "owner" || role === "member") ? "member" : "viewer";
+}
+
 /**
  * Resolve the actor's effective role on a vehicle, or null if they have no
  * path to it (or it's archived / nonexistent).
@@ -59,47 +90,15 @@ export async function resolveVehicleAccess(
   actorId: string,
   vehicleId: string,
 ): Promise<{ vehicle: Vehicle; role: VehicleRole } | null> {
-  const vehicle = await prisma.vehicle.findFirst({
-    where: {
-      id: vehicleId,
-      isActive: true,
-      OR: [
-        { userId: actorId },
-        { household: { memberships: { some: { userId: actorId } } } },
-        { shares: { some: { userId: actorId } } },
-      ],
-    },
-    include: {
-      household: {
-        select: {
-          memberships: { where: { userId: actorId }, select: { role: true } },
-        },
-      },
-      shares: { where: { userId: actorId }, select: { role: true } },
-    },
+  const found = await prisma.vehicle.findFirst({
+    where: { id: vehicleId, ...accessibleVehicleWhere(actorId) },
+    include: roleRelations(actorId),
   });
-  if (!vehicle) return null;
-
-  let role: VehicleRole = "viewer";
-  const bump = (r: VehicleRole) => {
-    if (RANK[r] > RANK[role]) role = r;
-  };
-
-  // Creator/owner is always owner.
-  if (vehicle.userId === actorId) bump("owner");
-  // Household membership role (owner/member/viewer).
-  const m = vehicle.household?.memberships[0]?.role as VehicleRole | undefined;
-  if (m) bump(m);
-  // Direct per-vehicle share (member/viewer only).
-  const s = vehicle.shares[0]?.role as VehicleRole | undefined;
-  if (s) bump(s);
+  if (!found) return null;
 
   // Strip the include-only relations before returning a clean Vehicle.
-  const { household: _h, shares: _s, ...clean } = vehicle as Vehicle & {
-    household?: unknown;
-    shares?: unknown;
-  };
-  return { vehicle: clean as Vehicle, role };
+  const { household, shares, ...vehicle } = found;
+  return { vehicle, role: roleOnVehicle({ userId: vehicle.userId, household, shares }, actorId) };
 }
 
 /**

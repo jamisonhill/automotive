@@ -2,7 +2,8 @@ import { accessibleVehicleWhere } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { parseJsonBody } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
-import { garageGroupsBodySchema, visibleGroups } from "@/lib/garage-groups";
+import { garageGroupsBodySchema, keepHiddenMembers, parseStoredGroups, visibleGroups } from "@/lib/garage-groups";
+import { parseHiddenVehicles } from "@/lib/hidden-vehicles";
 
 /**
  * PUT /api/v1/garage/groups  { groups: [{ name, vehicleIds }] }
@@ -30,9 +31,20 @@ export async function PUT(req: Request): Promise<Response> {
   });
   const groups = visibleGroups(input.groups, vehicles.map((vehicle) => vehicle.id));
 
+  // The app doesn't know about hidden cars, so put them back where they were.
+  const user = await prisma.user.findUnique({
+    where: { id: auth.userId },
+    select: { garageGroups: true, hiddenVehicles: true },
+  });
+  const stored = keepHiddenMembers(
+    groups,
+    parseStoredGroups(user?.garageGroups),
+    parseHiddenVehicles(user?.hiddenVehicles),
+  );
+
   await prisma.user.update({
     where: { id: auth.userId },
-    data: { garageGroups: groups.length > 0 ? JSON.stringify(groups) : null },
+    data: { garageGroups: stored.length > 0 ? JSON.stringify(stored) : null },
   });
   return Response.json({ ok: true, groups });
 }

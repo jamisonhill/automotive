@@ -1,11 +1,12 @@
 import { z } from "zod";
 
-import { accessibleVehicleWhere } from "@/lib/access";
+import { roleOnVehicle, roleRelations } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { canAddVehicle } from "@/lib/entitlements";
 import { parseStoredGroups, visibleGroups } from "@/lib/garage-groups";
-import { householdIdForNewVehicle } from "@/lib/households";
+import { garageVehicleWhere } from "@/lib/garage-view";
+import { personName, shareVehicles } from "@/lib/households";
 import { odometerJson } from "@/lib/odometer";
 import { loadReminderStatuses } from "@/lib/reminder-status";
 import { pickNextDue, reminderJson } from "@/lib/reminders";
@@ -23,10 +24,13 @@ export async function GET(): Promise<Response> {
   if (auth instanceof Response) return auth;
 
   const vehicles = await prisma.vehicle.findMany({
-    where: accessibleVehicleWhere(auth.userId),
+    // Leaves out shared vehicles this person has hidden.
+    where: await garageVehicleWhere(auth.userId),
     distinct: ["id"],
     orderBy: { createdAt: "asc" },
     include: {
+      ...roleRelations(auth.userId),
+      user: { select: { displayName: true, email: true } },
       // Newest fill-up that HAS an MPG. Partial fills (and the first fill
       // ever) store none, so taking simply the newest entry made the card's
       // MPG disappear after every partial fill.
@@ -60,13 +64,24 @@ export async function GET(): Promise<Response> {
       lastMpg,
       // label / status / detail as before, plus the numeric fields.
       nextDue: next ? reminderJson(next) : null,
+      // What the caller may do with it, and whose it is when it isn't theirs.
+      role: roleOnVehicle(v, auth.userId),
+      sharedBy: v.userId === auth.userId ? null : personName(v.user),
     };
   });
 
-  const user = await prisma.user.findUnique({ where: { id: auth.userId }, select: { garageGroups: true } });
+  const user = await prisma.user.findUnique({
+    where: { id: auth.userId },
+    select: {
+      garageGroups: true,
+      memberships: { select: { household: { select: { id: true, name: true } } }, take: 1 },
+    },
+  });
   const groups = visibleGroups(parseStoredGroups(user?.garageGroups), summaries.map((v) => v.id));
 
-  return Response.json({ vehicles: summaries, groups });
+  // The caller's household, so the app knows whether to offer sharing.
+  const household = user?.memberships[0]?.household ?? null;
+  return Response.json({ vehicles: summaries, groups, household });
 }
 
 /**
@@ -84,6 +99,8 @@ const createSchema = z.object({
   model: z.string().trim().min(1).max(60),
   trim: z.string().trim().max(60).optional(),
   currentMiles: z.number().int().min(0).max(5_000_000).optional(),
+  // Private unless asked for. Ignored when the caller isn't in a household.
+  shareWithHousehold: z.boolean().optional(),
 });
 
 export async function POST(req: Request): Promise<Response> {
@@ -121,18 +138,26 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const input = parsed.data;
-  const vehicle = await prisma.vehicle.create({
-    data: {
-      userId: auth.userId,
-      // If the creator is in a household, the new vehicle is shared with it.
-      householdId: await householdIdForNewVehicle(auth.userId),
-      nickname: input.nickname?.trim() || null,
-      year: input.year,
-      make: input.make,
-      model: input.model,
-      trim: input.trim?.trim() || null,
-    },
-    select: { id: true, nickname: true, year: true, make: true, model: true },
+  const vehicle = await prisma.$transaction(async (tx) => {
+    const created = await tx.vehicle.create({
+      data: {
+        userId: auth.userId,
+        nickname: input.nickname?.trim() || null,
+        year: input.year,
+        make: input.make,
+        model: input.model,
+        trim: input.trim?.trim() || null,
+      },
+      select: { id: true, nickname: true, year: true, make: true, model: true },
+    });
+    if (input.shareWithHousehold) {
+      const membership = await tx.householdMembership.findFirst({
+        where: { userId: auth.userId },
+        select: { householdId: true },
+      });
+      if (membership) await shareVehicles(tx, membership.householdId, auth.userId, [created.id]);
+    }
+    return created;
   });
 
   // Seed the odometer so the new card shows mileage immediately, and so MPG has
@@ -161,6 +186,8 @@ export async function POST(req: Request): Promise<Response> {
         currentMiles: input.currentMiles ?? null,
         lastMpg: null,
         nextDue: null,
+        role: "owner",
+        sharedBy: null,
       },
     },
     { status: 201 },

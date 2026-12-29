@@ -2,6 +2,7 @@ import { resolveVehicleAccess } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { parseJsonBody, vehicleUpdateBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
+import { personName } from "@/lib/households";
 import { odometerJson } from "@/lib/odometer";
 import { loadVehicleReminderStatus } from "@/lib/reminder-status";
 import { reminderJson } from "@/lib/reminders";
@@ -31,6 +32,7 @@ export async function GET(
     where: { id: vehicleId },
     include: {
       fuelEntries: { orderBy: { filledAt: "desc" }, take: 1 },
+      user: { select: { displayName: true, email: true } },
     },
   });
   if (!vehicle) return new Response("Not found", { status: 404 });
@@ -57,6 +59,9 @@ export async function GET(
       ...odometerJson(odometer),
       lastMpg,
       role: access.role,
+      // Whether the household can see it, and whose it is if not the caller's.
+      isShared: vehicle.householdId != null,
+      sharedBy: access.role === "owner" ? null : personName(vehicle.user),
     },
     reminders: reminders.map(reminderJson),
     timeline,
@@ -65,7 +70,8 @@ export async function GET(
 
 /**
  * PATCH /api/v1/vehicles/:vehicleId → edit the vehicle's basic identity
- * (nickname, year, make, model, trim). OWNER only — a member or viewer gets
+ * (nickname, year, make, model, trim). OWNER only (the person who added it,
+ * not the household's owner) — a member or viewer gets
  * the same 404 a stranger does, matching the web updateVehicle action.
  *
  * Only these five columns are written. Everything else on the vehicle (VIN,

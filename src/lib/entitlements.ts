@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 
 /**
@@ -36,8 +38,8 @@ export const PRO_LIMITS = {
  * non-founder with an expired store plan falls back to free (never deleted,
  * just downgraded).
  */
-export async function getOwnPlan(userId: string): Promise<Plan> {
-  const user = await prisma.user.findUnique({
+export async function getOwnPlan(userId: string, db: Prisma.TransactionClient = prisma): Promise<Plan> {
+  const user = await db.user.findUnique({
     where: { id: userId },
     select: { plan: true, isFounder: true, planExpiresAt: true },
   });
@@ -100,7 +102,11 @@ export async function canAddVehicle(userId: string): Promise<{
 }
 
 /** Max additional household members (beyond the owner) this user's plan allows. */
-export async function householdMemberCap(ownerUserId: string): Promise<number> {
-  const plan = await getOwnPlan(ownerUserId); // the OWNER pays, so their own plan
+export async function householdMemberCap(
+  ownerUserId: string,
+  // Pass the open transaction when there is one.
+  db: Prisma.TransactionClient = prisma,
+): Promise<number> {
+  const plan = await getOwnPlan(ownerUserId, db); // the OWNER pays, so their own plan
   return limitsFor(plan).householdMembers;
 }

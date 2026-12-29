@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { accessibleVehicleWhere, requireVehicleAccess } from "@/lib/access";
+import { garageVehicleWhere } from "@/lib/garage-view";
 import { loadVehicleReminderStatus } from "@/lib/reminder-status";
 import { requireUserId } from "@/lib/session";
 import { computeWarrantyStatus } from "@/lib/warranties";
@@ -25,7 +26,8 @@ export async function listActiveVehicles() {
   return prisma.vehicle.findMany({
     // Owned + household + directly-shared. Distinct by id so a vehicle reachable
     // by two paths (owner AND shared) isn't listed twice.
-    where: accessibleVehicleWhere(userId),
+    // Minus shared vehicles this person has hidden.
+    where: await garageVehicleWhere(userId),
     distinct: ["id"],
     orderBy: [{ createdAt: "asc" }],
     include: {

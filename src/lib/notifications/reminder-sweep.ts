@@ -1,4 +1,4 @@
-import { accessibleVehicleWhere } from "@/lib/access";
+import { garageVehicleWhere } from "@/lib/garage-view";
 import { prisma } from "@/lib/db";
 import { loadReminderStatuses } from "@/lib/reminder-status";
 import { reminderDetail } from "@/lib/reminders";
@@ -22,7 +22,7 @@ import {
  *  - Status comes from loadReminderStatuses() — the same loader the web pages
  *    and the phone API use — so an email can never disagree with the screen.
  *  - WHO: every person who can see the vehicle (owner, household member,
- *    direct share — accessibleVehicleWhere), each according to their own
+ *    direct share, minus any they hid — garageVehicleWhere), each according to their own
  *    notification settings. Each person has their own log rows, so nobody is
  *    told twice and one person's email never silences another's.
  *  - ONCE: each due reminder is an "occurrence" (reminder + the last-done it
@@ -95,7 +95,7 @@ export async function runReminderSweep(now: Date = new Date()): Promise<SweepRes
     // owner only, so household members never got a reminder.) `distinct`
     // guards against a vehicle reachable two ways being handled twice.
     const vehicles = await prisma.vehicle.findMany({
-      where: accessibleVehicleWhere(user.id),
+      where: await garageVehicleWhere(user.id),
       distinct: ["id"],
       select: { id: true, nickname: true, year: true, make: true, model: true },
     });

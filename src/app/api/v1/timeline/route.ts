@@ -1,6 +1,6 @@
-import { accessibleVehicleWhere } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
+import { garageVehicleWhere } from "@/lib/garage-view";
 import { buildTimeline } from "@/lib/timeline";
 
 /**
@@ -15,7 +15,7 @@ export async function GET(): Promise<Response> {
   // The set of vehicle ids the actor may read — the same predicate the garage
   // list uses, so the timeline never surfaces a vehicle the card list hides.
   const vehicles = await prisma.vehicle.findMany({
-    where: accessibleVehicleWhere(auth.userId),
+    where: await garageVehicleWhere(auth.userId),
     distinct: ["id"],
     select: { id: true, nickname: true, year: true, make: true, model: true },
   });

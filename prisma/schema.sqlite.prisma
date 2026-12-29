@@ -88,6 +88,9 @@ model User {
   // order. Per person, not per vehicle: "the cars I drive" differs between two
   // people sharing the same cars. null = no groups. See lib/garage-groups.ts.
   garageGroups    String?
+  // Other people's vehicles this person keeps out of their own garage: JSON
+  // list of ids. A view preference only, never access. See lib/hidden-vehicles.ts.
+  hiddenVehicles  String?
   ownedHouseholds Household[]           @relation("HouseholdOwner")
   memberships     HouseholdMembership[]
   vehicleShares   VehicleShare[]

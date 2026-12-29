@@ -31,7 +31,7 @@ If Pro ends, nothing is locked or deleted. Your vehicles and history stay, and l
 
 ## Sharing with your household
 
-With Domelight Pro you can start a household and invite the people who drive your cars. Everyone in a household sees every vehicle in it. Anyone can leave at any time, and their own vehicles stay theirs.
+With Domelight Pro you can start a household and invite the people who drive your cars. Each person chooses which of their vehicles to share, and everyone in the household sees those. You can change what you share, or hide someone else's vehicle from your own garage, under Settings → Household. Anyone can leave at any time, and their own vehicles stay theirs.
 
 ## Keep a copy of your data
 

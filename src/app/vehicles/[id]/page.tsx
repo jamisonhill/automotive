@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/page-header";
 import { getVehicle } from "@/lib/queries";
+import { requireUserId } from "@/lib/session";
 
 /*
  * Vehicle detail dashboard.
@@ -40,6 +41,8 @@ export default async function VehicleDetailPage({
   const { id } = await params;
   const vehicle = await getVehicle(id);
   if (!vehicle) notFound();
+  // Only the person who added it can edit its details.
+  const isMine = vehicle.userId === (await requireUserId());
 
   const latestMiles = vehicle.odometerReadings[0]?.miles;
   const hasBaseline = vehicle.baseline != null;
@@ -59,11 +62,13 @@ export default async function VehicleDetailPage({
         backHref="/"
         backLabel="Garage"
         actions={
-          <Link href={`/vehicles/${vehicle.id}/edit`}>
-            <Button variant="ghost" size="sm" aria-label="Edit vehicle">
-              <Pencil className="h-4 w-4" />
-            </Button>
-          </Link>
+          isMine && (
+            <Link href={`/vehicles/${vehicle.id}/edit`}>
+              <Button variant="ghost" size="sm" aria-label="Edit vehicle">
+                <Pencil className="h-4 w-4" />
+              </Button>
+            </Link>
+          )
         }
       />
 

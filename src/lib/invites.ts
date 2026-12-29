@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { householdMemberCap } from "@/lib/entitlements";
-import { shareVehiclesWithHousehold } from "@/lib/households";
+import { personName, shareVehicles } from "@/lib/households";
 import { hashToken, mintToken } from "@/lib/tokens";
 
 /**
@@ -49,7 +49,7 @@ function inviteUrl(rawToken: string): string {
 export async function createHouseholdInvite(
   actorId: string,
   role: "member" | "viewer",
-): Promise<{ url: string; expiresAt: Date }> {
+): Promise<{ id: string; url: string; expiresAt: Date }> {
   const membership = await prisma.householdMembership.findFirst({
     where: { userId: actorId },
     select: { householdId: true, role: true, household: { select: { ownerUserId: true } } },
@@ -80,7 +80,7 @@ export async function createHouseholdInvite(
 
   const { raw, hash } = mintToken();
   const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
-  await prisma.invite.create({
+  const invite = await prisma.invite.create({
     data: {
       tokenHash: hash,
       kind: "household",
@@ -91,21 +91,89 @@ export async function createHouseholdInvite(
       expiresAt,
     },
   });
-  return { url: inviteUrl(raw), expiresAt };
+  return { id: invite.id, url: inviteUrl(raw), expiresAt };
+}
+
+/** Why an invite can't be used, or null if it can. */
+function inviteProblem(
+  invite: {
+    kind: string;
+    revokedAt: Date | null;
+    expiresAt: Date;
+    useCount: number;
+    maxUses: number;
+    createdByUserId: string;
+    household: { ownerUserId: string } | null;
+  } | null,
+): InviteError | null {
+  if (!invite || invite.revokedAt) return new InviteError("invalid", "This invite is invalid.");
+  // Whoever made the link must still run the household. Links are revoked when
+  // it changes hands; this is the second lock on the same door.
+  if (invite.kind === "household" && invite.household?.ownerUserId !== invite.createdByUserId) {
+    return new InviteError("invalid", "This invite is invalid.");
+  }
+  if (invite.useCount >= invite.maxUses) return new InviteError("used_up", "This invite has already been used.");
+  if (invite.expiresAt <= new Date()) return new InviteError("expired", "This invite has expired.");
+  return null;
+}
+
+/**
+ * What an invite is for, so a person can decide before joining: the
+ * household's name, who invited them, and what they'll be able to do. Changes
+ * nothing. The token is the proof that they were sent it.
+ */
+export async function previewInvite(rawToken: string) {
+  const invite = await prisma.invite.findUnique({
+    where: { tokenHash: hashToken(rawToken) },
+    include: {
+      household: { select: { name: true, ownerUserId: true } },
+      createdBy: { select: { displayName: true, email: true } },
+    },
+  });
+  const problem = inviteProblem(invite);
+  if (problem) throw problem;
+  if (!invite?.household) throw new InviteError("invalid", "This invite is invalid.");
+  return {
+    householdName: invite.household.name,
+    invitedBy: personName(invite.createdBy),
+    role: invite.role,
+    expiresAt: invite.expiresAt,
+  };
 }
 
 /**
  * Accept an invite. Transactional, re-validating everything. Creates the
- * HouseholdMembership (or VehicleShare) and increments useCount.
+ * HouseholdMembership (or VehicleShare) and shares the vehicles the person
+ * chose (see `shareVehicles` for what `vehicleIds` means).
  */
-export async function acceptInvite(userId: string, rawToken: string): Promise<{ kind: string }> {
+export async function acceptInvite(
+  userId: string,
+  rawToken: string,
+  vehicleIds?: string[],
+): Promise<{ kind: string }> {
   const tokenHash = hashToken(rawToken);
 
   return prisma.$transaction(async (tx) => {
-    const invite = await tx.invite.findUnique({ where: { tokenHash } });
-    if (!invite || invite.revokedAt) throw new InviteError("invalid", "This invite is invalid.");
-    if (invite.expiresAt <= new Date()) throw new InviteError("expired", "This invite has expired.");
-    if (invite.useCount >= invite.maxUses) throw new InviteError("used_up", "This invite has already been used.");
+    // Claim a use FIRST, in one conditional update: if two people open the
+    // same link at once, only one update matches. Anything thrown below undoes
+    // it, so a refused attempt doesn't use the link up.
+    const claimed = await tx.invite.updateMany({
+      where: {
+        tokenHash,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+        useCount: { lt: prisma.invite.fields.maxUses },
+      },
+      data: { useCount: { increment: 1 } },
+    });
+    const invite = await tx.invite.findUnique({
+      where: { tokenHash },
+      include: { household: { select: { ownerUserId: true } } },
+    });
+    // Judge it as it was before our claim.
+    const problem = inviteProblem(invite && { ...invite, useCount: invite.useCount - claimed.count });
+    if (problem) throw problem;
+    if (!invite || claimed.count !== 1) throw new InviteError("invalid", "This invite is invalid.");
 
     if (invite.kind === "household") {
       const householdId = invite.householdId!;
@@ -130,11 +198,7 @@ export async function acceptInvite(userId: string, rawToken: string): Promise<{ 
       }
 
       // Re-count under the transaction — this closes the last-slot race.
-      const household = await tx.household.findUnique({
-        where: { id: householdId },
-        select: { ownerUserId: true },
-      });
-      const cap = await householdMemberCap(household!.ownerUserId);
+      const cap = await householdMemberCap(invite.household!.ownerUserId, tx);
       const memberCount = await tx.householdMembership.count({
         where: { householdId, role: { not: "owner" } },
       });
@@ -150,9 +214,7 @@ export async function acceptInvite(userId: string, rawToken: string): Promise<{ 
           invitedByUserId: invite.createdByUserId,
         },
       });
-      // One garage: the new member's own vehicles join the household too, and
-      // they can now see everyone else's (see lib/households.ts).
-      await shareVehiclesWithHousehold(tx, householdId, userId);
+      await shareVehicles(tx, householdId, userId, vehicleIds);
     } else {
       // Vehicle share invite.
       const vehicleId = invite.vehicleId!;
@@ -172,19 +234,37 @@ export async function acceptInvite(userId: string, rawToken: string): Promise<{ 
       }
     }
 
-    await tx.invite.update({
-      where: { id: invite.id },
-      data: { useCount: { increment: 1 } },
-    });
-
     return { kind: invite.kind };
   });
 }
 
-/** Revoke an invite (owner/creator). Idempotent. */
-export async function revokeInvite(inviteId: string, actorId: string): Promise<void> {
-  await prisma.invite.updateMany({
-    where: { id: inviteId, createdByUserId: actorId, revokedAt: null },
+/**
+ * Invite links that could still be used, for the household's current owner.
+ * Never includes the link itself: only its hash is stored.
+ */
+export async function pendingInvites(householdId: string, actorId: string) {
+  return prisma.invite.findMany({
+    where: {
+      householdId,
+      household: { ownerUserId: actorId },
+      kind: "household",
+      revokedAt: null,
+      expiresAt: { gt: new Date() },
+      useCount: { lt: prisma.invite.fields.maxUses },
+    },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, role: true, createdAt: true, expiresAt: true },
+  });
+}
+
+/**
+ * Cancel an invite link. Decided by who runs the household NOW, not by who
+ * made the link. False if it isn't theirs, or is already cancelled.
+ */
+export async function revokeInvite(inviteId: string, actorId: string): Promise<boolean> {
+  const { count } = await prisma.invite.updateMany({
+    where: { id: inviteId, household: { ownerUserId: actorId }, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  return count > 0;
 }

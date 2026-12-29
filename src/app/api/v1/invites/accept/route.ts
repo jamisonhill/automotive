@@ -1,31 +1,21 @@
-import { z } from "zod";
-
-import { acceptInvite, InviteError } from "@/lib/invites";
 import { apiAuth } from "@/lib/api-auth";
+import { parseJsonBody } from "@/lib/api-validators";
+import { acceptInvite } from "@/lib/invites";
+import { sharingErrorResponse } from "@/lib/sharing-errors";
+import { acceptInviteSchema } from "@/lib/sharing-schemas";
 
-// POST /api/v1/invites/accept  { token }  → accept an invite as the current user.
-const schema = z.object({ token: z.string().min(1) });
-
+// POST /api/v1/invites/accept  { token, shareVehicleIds? }  → accept an invite
+// as the current user, sharing the chosen vehicles. Leaving shareVehicleIds out
+// shares every vehicle (see lib/sharing-schemas.ts).
 export async function POST(req: Request): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
-  const userId = auth.userId;
-  let body: unknown;
-  try { body = await req.json(); } catch {
-    return Response.json({ ok: false, message: "Invalid request." }, { status: 400 });
-  }
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) {
-    return Response.json({ ok: false, message: "Missing invite token." }, { status: 400 });
-  }
-
+  const input = await parseJsonBody(req, acceptInviteSchema);
+  if (input instanceof Response) return input;
   try {
-    const result = await acceptInvite(userId, parsed.data.token);
+    const result = await acceptInvite(auth.userId, input.token, input.shareVehicleIds);
     return Response.json({ ok: true, ...result });
-  } catch (err) {
-    if (err instanceof InviteError) {
-      return Response.json({ ok: false, code: err.code, message: err.message }, { status: 409 });
-    }
-    throw err;
+  } catch (error) {
+    return sharingErrorResponse(error);
   }
 }

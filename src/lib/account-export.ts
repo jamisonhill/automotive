@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 
 import { prisma } from "@/lib/db";
 import { parseStoredGroups } from "@/lib/garage-groups";
+import { parseHiddenVehicles } from "@/lib/hidden-vehicles";
 import {
   buildDatasetCsv,
   EXPORT_DATASETS,
@@ -299,7 +300,7 @@ export async function buildAccountExport(
   const user = await prisma.user.findUnique({
     where: { id: userId },
     // An explicit list: never the password hash, tokens or billing fields.
-    select: { email: true, displayName: true, createdAt: true, garageGroups: true },
+    select: { email: true, displayName: true, createdAt: true, garageGroups: true, hiddenVehicles: true },
   });
   if (!user) return null;
 
@@ -361,6 +362,8 @@ export async function buildAccountExport(
         createdAt: user!.createdAt,
         // How this person groups their garage list; empty when they don't.
         garageGroups: parseStoredGroups(user!.garageGroups),
+        // Shared vehicles they keep out of their own garage.
+        hiddenVehicles: parseHiddenVehicles(user!.hiddenVehicles),
       },
       vehicles: describedVehicles,
       missingFiles,

@@ -36,10 +36,9 @@ export function authPagePath(
   page: "/login" | "/signup",
   options: { next?: unknown; error?: string } = {},
 ): string {
-  const params = new URLSearchParams();
-  if (options.error) params.set("error", options.error);
+  const query: string[] = [];
+  if (options.error) query.push(`error=${encodeURIComponent(options.error)}`);
   const next = safeInviteReturn(options.next);
-  if (next) params.set("next", next);
-  const query = params.toString();
-  return query ? `${page}?${query}` : page;
+  if (next) query.push(`next=${encodeURIComponent(next)}`);
+  return query.length > 0 ? `${page}?${query.join("&")}` : page;
 }

@@ -1,9 +1,7 @@
-import { notFound } from "next/navigation";
-
 import { updateVehicle } from "@/app/actions/vehicles";
 import { PageHeader } from "@/components/page-header";
 import { VehicleForm } from "@/components/vehicle-form";
-import { getVehicle } from "@/lib/queries";
+import { requireVehicleAccess } from "@/lib/access";
 
 /*
  * Edit an existing vehicle.
@@ -16,8 +14,9 @@ export default async function EditVehiclePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const vehicle = await getVehicle(id);
-  if (!vehicle) notFound();
+  // Only the person who added the vehicle. This form shows the VIN, plate,
+  // purchase price and notes, which people it's shared with shouldn't see.
+  const { vehicle } = await requireVehicleAccess(id, "owner");
 
   // .bind on a server action prepends the bound arg(s) to the FormData call.
   // The first arg here (null) is `this`; second is the vehicle id.

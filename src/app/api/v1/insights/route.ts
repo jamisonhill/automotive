@@ -1,6 +1,6 @@
-import { accessibleVehicleWhere } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
+import { garageVehicleWhere } from "@/lib/garage-view";
 import { type FuelRow, type FuelSummary, fuelSummary, mpgSeries, round1, round2, round3 } from "@/lib/fuel-core";
 
 /**
@@ -50,7 +50,7 @@ export async function GET(): Promise<Response> {
   if (auth instanceof Response) return auth;
 
   const vehicles = await prisma.vehicle.findMany({
-    where: accessibleVehicleWhere(auth.userId),
+    where: await garageVehicleWhere(auth.userId),
     distinct: ["id"],
     orderBy: { createdAt: "asc" },
     select: { id: true, nickname: true, year: true, make: true, model: true },
