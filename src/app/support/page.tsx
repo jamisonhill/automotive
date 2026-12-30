@@ -1,6 +1,6 @@
-import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
 
+import { GarageBackLink } from "@/components/garage-back-link";
 import { LegalDocument } from "@/components/legal-document";
 import { SUPPORT_MARKDOWN } from "@/content/legal/support";
 
@@ -21,13 +21,7 @@ export const metadata = {
 export default function SupportPage() {
   return (
     <main className="mx-auto max-w-md px-4 py-6">
-      <Link
-        href="/"
-        className="-ml-2 mb-4 inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-sm text-accent active:bg-bg-elevated"
-      >
-        <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-        Garage
-      </Link>
+      <GarageBackLink />
 
       <LegalDocument markdown={SUPPORT_MARKDOWN} />
 

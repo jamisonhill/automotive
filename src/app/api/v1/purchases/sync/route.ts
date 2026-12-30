@@ -78,6 +78,9 @@ export async function POST(req: Request): Promise<Response> {
 
   const verified: StoreTransaction[] = [];
   let rejected = 0;
+  // Receipts Apple really signed, but for a free test purchase (TestFlight)
+  // that this account may not use. Counted so the app can be told why.
+  let testPurchasesRefused = 0;
   for (const jws of parsed.data.transactions) {
     try {
       const transaction = await verifySignedTransaction(jws, {
@@ -95,6 +98,7 @@ export async function POST(req: Request): Promise<Response> {
         })
       ) {
         rejected += 1;
+        testPurchasesRefused += 1;
         console.warn(
           `[purchases/sync] refused a ${transaction.environment} receipt for user ${auth.userId}: not allowed on this server for this account`,
         );
@@ -111,6 +115,19 @@ export async function POST(req: Request): Promise<Response> {
 
   // Nothing usable in a non-empty request: tell the app plainly.
   if (parsed.data.transactions.length > 0 && verified.length === 0) {
+    // Every receipt was a free test purchase: say that, instead of leaving a
+    // tester to wonder why the plan they "bought" never appeared.
+    if (testPurchasesRefused === rejected) {
+      return Response.json(
+        {
+          ok: false,
+          code: "test_purchase",
+          message:
+            "This was a free test purchase (TestFlight). Test purchases only apply to the account set up for testing, so your plan hasn't changed.",
+        },
+        { status: 400 },
+      );
+    }
     return Response.json(
       { ok: false, code: "verification_failed", message: "We couldn't verify that purchase with Apple." },
       { status: 400 },

@@ -1,7 +1,7 @@
-import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { GarageBackLink } from "@/components/garage-back-link";
 import { LegalDocument } from "@/components/legal-document";
 import { TERMS_MARKDOWN } from "@/content/legal/terms";
 import { legalPagesArePublished } from "@/content/legal/readiness";
@@ -12,9 +12,8 @@ import { legalPagesArePublished } from "@/content/legal/readiness";
  * Public page (listed in PUBLIC_PATHS in src/proxy.ts) so it can be read
  * without an account and linked from the app store listings.
  *
- * It deliberately does not check for a session: the back link goes to "/",
- * which shows the Garage when signed in and bounces to /login when not —
- * the right place either way.
+ * The back link to the Garage is shown only to someone signed in on the
+ * website (see GarageBackLink); the page itself is the same for everyone.
  *
  * The wording lives in src/content/legal/terms.ts; this file is layout only.
  */
@@ -30,13 +29,7 @@ export default function TermsofServicePage() {
 
   return (
     <main className="mx-auto max-w-md px-4 py-6">
-      <Link
-        href="/"
-        className="-ml-2 mb-4 inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-sm text-accent active:bg-bg-elevated"
-      >
-        <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-        Garage
-      </Link>
+      <GarageBackLink />
 
       <LegalDocument markdown={TERMS_MARKDOWN} />
 
