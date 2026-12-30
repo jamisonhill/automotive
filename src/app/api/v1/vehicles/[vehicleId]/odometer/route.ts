@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/rate-limit";
 import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { odometerBodySchema, parseJsonBody } from "@/lib/api-validators";
@@ -29,6 +30,12 @@ export async function POST(
   const access = await resolveVehicleAccess(auth.userId, vehicleId);
   if (!access || !roleAtLeast(access.role, "member")) {
     return new Response("Not found", { status: 404 });
+  }
+
+  // Far more than anyone reads a dashboard; stops a script from piling up rows.
+  const limit = rateLimit(`odometer:add:${auth.userId}`, 120, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return Response.json({ ok: false, message: "Too many readings at once. Try again later." }, { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } });
   }
 
   const input = await parseJsonBody(req, odometerBodySchema);

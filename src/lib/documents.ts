@@ -209,7 +209,7 @@ export async function readDocumentFile(storageKey: string): Promise<Buffer | nul
  * are private papers, so they shouldn't linger. Run from the periodic sweep.
  *
  * Only for files kept on this server's own disk; with cloud storage there is
- * no cheap way to list, and this returns 0. Files newer than an hour are left
+ * no cheap way to list, and this returns 0. Files newer than a day are left
  * alone: an upload may be in the middle of that gap right now.
  */
 export async function sweepOrphanedDocuments(now: Date = new Date()): Promise<number> {
@@ -225,6 +225,12 @@ export async function sweepOrphanedDocuments(now: Date = new Date()): Promise<nu
   // Only names this code could have written: 32 hex characters and an extension.
   const ours = names.filter((name) => /^[0-9a-f]{32}\.[a-z]+$/.test(name));
   if (ours.length === 0) return 0;
+  // Could go wrong: this server was started with someone else's files (a
+  // restored backup, a test database beside real data). If not one file here
+  // is on record, the database and the folder don't belong together: stop.
+  if ((await prisma.vehicleDocument.count({ where: { storageKey: { in: ours } } })) === 0 && (await prisma.vehicleDocument.count()) === 0) {
+    return 0;
+  }
   const known = new Set(
     (await prisma.vehicleDocument.findMany({ where: { storageKey: { in: ours } }, select: { storageKey: true } })).map((row) => row.storageKey),
   );
@@ -233,7 +239,7 @@ export async function sweepOrphanedDocuments(now: Date = new Date()): Promise<nu
     if (known.has(name)) continue;
     const file = path.join(folder, name);
     try {
-      if (now.getTime() - (await stat(file)).mtimeMs < 60 * 60 * 1000) continue;
+      if (now.getTime() - (await stat(file)).mtimeMs < 24 * 60 * 60 * 1000) continue;
       await unlink(file);
       removed += 1;
     } catch (error) {

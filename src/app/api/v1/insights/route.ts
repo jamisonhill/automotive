@@ -1,3 +1,4 @@
+import { rateLimit } from "@/lib/rate-limit";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { costSummary, expenseTotal, milesDriven, serviceCostOf } from "@/lib/cost-core";
@@ -49,6 +50,11 @@ import { type FuelRow, type FuelSummary, fuelSummary, mpgSeries, round1, round2,
 export async function GET(): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
+  // Insights reads a lot of rows. Far more than the app ever asks for; stops a loop.
+  const limit = rateLimit(`insights:${auth.userId}`, 240, 60 * 60 * 1000);
+  if (!limit.ok) {
+    return Response.json({ ok: false, message: "Too many requests. Try again later." }, { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } });
+  }
 
   const vehicles = await prisma.vehicle.findMany({
     where: await garageVehicleWhere(auth.userId),
@@ -83,7 +89,17 @@ export async function GET(): Promise<Response> {
     prisma.expense.findMany({ where: { vehicleId: { in: ids } }, select: { vehicleId: true, amount: true, incurredAt: true, repeatsMonthly: true, endedAt: true } }),
     prisma.odometerReading.findMany({ where: { vehicleId: { in: ids } }, select: { vehicleId: true, miles: true, recordedAt: true } }),
   ]);
-  const of = <Row extends { vehicleId: string }>(rows: Row[], vehicleId: string) => rows.filter((row) => row.vehicleId === vehicleId);
+  // Sorted into one pile per vehicle once, so nothing is searched again below.
+  const pile = <Row extends { vehicleId: string }>(rows: Row[]) => {
+    const byVehicle = new Map<string, Row[]>();
+    for (const row of rows) {
+      const list = byVehicle.get(row.vehicleId);
+      if (list) list.push(row);
+      else byVehicle.set(row.vehicleId, [row]);
+    }
+    return byVehicle;
+  };
+  const piles = { services: pile(services), def: pile(defEntries), expenses: pile(expenses), readings: pile(readings) };
 
   const rowsByVehicle = new Map<string, FuelRow[]>();
   for (const row of rows) {
@@ -107,10 +123,10 @@ export async function GET(): Promise<Response> {
       const inside = (date: Date) => !from || date.getTime() >= from.getTime();
       return costSummary({
         fuel: fuel.filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
-        service: of(services, v.id).filter((row) => inside(row.performedAt)).reduce((sum, row) => sum + serviceCostOf(row), 0),
-        def: of(defEntries, v.id).filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
-        other: expenseTotal(of(expenses, v.id), { from, to: now }, now),
-        miles: milesDriven(of(readings, v.id), { from, to: now }),
+        service: (piles.services.get(v.id) ?? []).filter((row) => inside(row.performedAt)).reduce((sum, row) => sum + serviceCostOf(row), 0),
+        def: (piles.def.get(v.id) ?? []).filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
+        other: expenseTotal((piles.expenses.get(v.id) ?? []), { from, to: now }, now),
+        miles: milesDriven((piles.readings.get(v.id) ?? []), { from, to: now }),
       });
     };
 

@@ -148,7 +148,8 @@ export async function saveBaseline(
   _previousState: FormState,
   formData: FormData
 ): Promise<FormState> {
-  await requireVehicleOwnership(vehicleId);
+  // Recording the baseline is the owner's alone, as its page is.
+  await requireVehicleAccess(vehicleId, "owner");
   // safeParse (not parse) so bad input comes back to the form as a
   // message instead of throwing and replacing the page with an error.
   const result = baselineSchema.safeParse(formDataToObject(formData));

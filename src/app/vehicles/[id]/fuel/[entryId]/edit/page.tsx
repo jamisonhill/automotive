@@ -23,9 +23,15 @@ export default async function EditFuelEntryPage({
 
   const entry = await prisma.fuelEntry.findFirst({
     where: { id: entryId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
-    include: { vehicle: true },
+    // Only what the heading needs: a shared vehicle's VIN, plate and price stay with its owner.
+    include: { vehicle: { select: { id: true, year: true, make: true, model: true, userId: true } } },
   });
   if (!entry) notFound();
+  // A member may change only what they logged; the owner, anything. Said here,
+  // so nobody fills in a form the save would refuse.
+  if (entry.vehicle.userId !== userId && entry.createdByUserId !== userId) notFound();
+  // The form gets the fill-up's own fields and nothing else.
+  const { vehicle: _vehicle, createdByUserId: _createdBy, clientId: _clientId, ...defaults } = entry;
 
   // Whether the pump-photo scan may send a photo to Anthropic yet (see FuelForm).
   const aiConsent = await hasAiConsent(userId);
@@ -42,7 +48,7 @@ export default async function EditFuelEntryPage({
       />
       <FuelForm
         action={updateAction}
-        defaults={entry}
+        defaults={defaults}
         aiConsent={aiConsent}
         submitLabel="Save changes"
       />

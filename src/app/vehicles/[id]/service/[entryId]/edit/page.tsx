@@ -26,9 +26,14 @@ export default async function EditServiceEntryPage({
 
   const entry = await prisma.serviceEntry.findFirst({
     where: { id: entryId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
-    include: { vehicle: true },
+    // Only what the heading needs: a shared vehicle's VIN, plate and price stay with its owner.
+    include: { vehicle: { select: { id: true, year: true, make: true, model: true, userId: true } } },
   });
   if (!entry) notFound();
+  // A member may change only what they logged; the owner, anything.
+  if (entry.vehicle.userId !== userId && entry.createdByUserId !== userId) notFound();
+  // The form gets the entry's own fields and nothing else.
+  const { vehicle: _vehicle, createdByUserId: _createdBy, clientId: _clientId, ...fields } = entry;
 
   const updateAction = updateServiceEntry.bind(null, id, entryId);
   const deleteAction = deleteServiceEntry.bind(null, id, entryId);
@@ -43,7 +48,7 @@ export default async function EditServiceEntryPage({
       <ServiceForm
         action={updateAction}
         defaults={{
-          ...entry,
+          ...fields,
           // Narrow the schema-side strings into the form's discriminated unions
           // so TypeScript stays happy without losing the original DB values.
           category: entry.category as ServiceCategory,

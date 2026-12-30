@@ -83,6 +83,8 @@ export async function loadReminderStatuses(
     db.engineHoursReading.findMany({
       where: { vehicleId: { in: vehicleIds } },
       orderBy: { recordedAt: "desc" },
+      // One row per vehicle (its newest), however many readings it has.
+      distinct: ["vehicleId"],
       select: { vehicleId: true, hours: true },
     }),
   ]);

@@ -70,3 +70,41 @@ test("other-cost bodies: amounts, dates, and an end date only on a monthly cost"
   assert.equal(ok({ incurredAt: new Date(Date.now() + 10 * 86_400_000).toISOString() }), false);
   assert.equal(expenseBodySchema.parse(body({ label: "  " })).label, null);
 });
+
+test("counting monthly payments by arithmetic matches walking them one by one", () => {
+  // The slow, obviously-right way: step a month at a time and count.
+  const walk = (expense, period, now) => {
+    const from = period.from?.getTime() ?? -Infinity;
+    const to = Math.min(period.to?.getTime() ?? Infinity, now.getTime());
+    const last = Math.min(expense.endedAt?.getTime() ?? Infinity, to);
+    let count = 0;
+    for (let month = 0; month < 1200; month += 1) {
+      const due = new Date(expense.incurredAt);
+      const dayOfMonth = due.getUTCDate();
+      due.setUTCDate(1);
+      due.setUTCMonth(due.getUTCMonth() + month);
+      due.setUTCDate(Math.min(dayOfMonth, new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate()));
+      if (due.getTime() > last) break;
+      if (due.getTime() >= from) count += 1;
+    }
+    return count;
+  };
+  // A fixed pseudo-random sequence, so a failure can be reproduced.
+  let seed = 12345;
+  const random = (max) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % max; };
+  const date = () => new Date(Date.UTC(1990 + random(40), random(12), 1 + random(31), random(24)));
+  for (let round = 0; round < 3000; round += 1) {
+    const start = date();
+    const expense = { amount: 1, incurredAt: start, repeatsMonthly: true, endedAt: random(3) === 0 ? date() : null };
+    const period = { from: random(2) ? date() : undefined, to: random(2) ? date() : undefined };
+    const now = date();
+    assert.equal(occurrencesIn(expense, period, now), walk(expense, period, now), JSON.stringify({ expense, period, now }));
+  }
+});
+
+test("a cost dated decades back is counted at once, not month by month", () => {
+  const old = Array.from({ length: 5000 }, () => monthly(1, "1990-01-01"));
+  const started = performance.now();
+  assert.equal(expenseTotal(old, {}, NOW), 5000 * 444);
+  assert.ok(performance.now() - started < 500, "5,000 old monthly costs should add up in well under half a second");
+});

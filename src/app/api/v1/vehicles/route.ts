@@ -134,8 +134,10 @@ export async function POST(req: Request): Promise<Response> {
   // Free-plan cap check BEFORE writing. A 402 tells the app to route to the
   // paywall; the counts drive the "2 of 2 vehicles" copy.
   const isTrailer = parsed.data.kind === "trailer";
+  let trailerMax = Number.POSITIVE_INFINITY;
   if (isTrailer) {
     const trailers = await trailerAllowance(auth.userId);
+    trailerMax = trailers.max;
     if (trailers.current >= trailers.max) {
       return Response.json(
         {
@@ -193,8 +195,19 @@ export async function POST(req: Request): Promise<Response> {
       });
       if (membership) await shareVehicles(tx, membership.householdId, auth.userId, [created.id]);
     }
+    // Counted again now that it exists: two requests sent at the same moment
+    // both passed the check above, and only one may stay. Throwing undoes it.
+    if (isTrailer && (await tx.vehicle.count({ where: { userId: auth.userId, isActive: true, kind: "trailer" } })) > trailerMax) {
+      throw new TrailerLimitError();
+    }
     return created;
+  }).catch((error) => {
+    if (error instanceof TrailerLimitError) return null;
+    throw error;
   });
+  if (!vehicle) {
+    return Response.json({ ok: false, code: "trailer_limit", message: "Your plan doesn't cover another trailer." }, { status: 402 });
+  }
 
   // Seed the odometer so the new card shows mileage immediately, and so MPG has
   // a baseline once the first fill-up lands.
@@ -231,3 +244,6 @@ export async function POST(req: Request): Promise<Response> {
     { status: 201 },
   );
 }
+
+/** Thrown inside the create transaction when a trailer turned out to be one too many. */
+class TrailerLimitError extends Error {}

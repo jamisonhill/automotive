@@ -28,7 +28,8 @@ export default async function EditReminderPage({
       vehicleId: id,
       vehicle: loggableVehicleWhere(userId),
     },
-    include: { vehicle: true },
+    // Only what the heading needs: a shared vehicle's VIN, plate and price stay with its owner.
+    include: { vehicle: { select: { id: true, year: true, make: true, model: true, userId: true } } },
   });
   if (!reminder) notFound();
 
@@ -45,7 +46,7 @@ export default async function EditReminderPage({
 
       <ReminderForm
         action={updateAction}
-        defaults={reminder}
+        defaults={(({ vehicle: _vehicle, ...fields }) => fields)(reminder)}
         submitLabel="Save changes"
       />
 

@@ -43,14 +43,26 @@ export function occurrencesIn(expense: ExpenseForTotal, period: Period, now: Dat
   if (!expense.repeatsMonthly) return inside(expense.incurredAt) ? 1 : 0;
 
   const last = Math.min(expense.endedAt?.getTime() ?? Number.POSITIVE_INFINITY, to);
-  let count = 0;
-  // 1,200 months is a hundred years: a guard against a bad date, never reached.
-  for (let month = 0; month < 1200; month += 1) {
-    const due = addMonthsClamped(expense.incurredAt, month);
-    if (due.getTime() > last) break;
-    if (inside(due)) count += 1;
-  }
-  return count;
+  const first = expense.incurredAt.getTime();
+  if (last < first) return 0;
+  // Worked out, not walked month by month: a cost dated decades back must not
+  // cost more to add up than one from last week. Payment number k falls
+  // `k` months after the first; these two find the first and last k inside.
+  const lastIndex = lastPaymentAtOrBefore(expense.incurredAt, last);
+  const firstIndex = from <= first ? 0 : lastPaymentAtOrBefore(expense.incurredAt, from - 1) + 1;
+  return Math.max(0, lastIndex - firstIndex + 1);
+}
+
+/** The number of whole monthly steps from `start` that land at or before `limit` (ms). -1 when none. */
+function lastPaymentAtOrBefore(start: Date, limit: number): number {
+  if (!Number.isFinite(limit)) return limit > 0 ? 1200 : -1;
+  if (limit < start.getTime()) return -1;
+  const end = new Date(limit);
+  // A first guess from the calendar months between them, then one step of correction.
+  let months = (end.getUTCFullYear() - start.getUTCFullYear()) * 12 + (end.getUTCMonth() - start.getUTCMonth());
+  if (addMonthsClamped(start, months).getTime() > limit) months -= 1;
+  // A hundred years of payments is the most that is ever counted.
+  return Math.min(months, 1199);
 }
 
 /** The same day `months` later, or the month's last day when it is shorter. */
@@ -79,7 +91,14 @@ export function milesDriven(readings: { miles: number; recordedAt: Date }[], per
   const to = period.to?.getTime() ?? Number.POSITIVE_INFINITY;
   const inside = readings.filter((reading) => reading.recordedAt.getTime() >= from && reading.recordedAt.getTime() <= to);
   if (inside.length < 2) return null;
-  const miles = Math.max(...inside.map((reading) => reading.miles)) - Math.min(...inside.map((reading) => reading.miles));
+  // A loop, not Math.max(...list): spreading a very long list can overflow the stack.
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  for (const reading of inside) {
+    if (reading.miles < low) low = reading.miles;
+    if (reading.miles > high) high = reading.miles;
+  }
+  const miles = high - low;
   return miles > 0 ? miles : null;
 }
 

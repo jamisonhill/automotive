@@ -85,6 +85,17 @@ export async function proxy(req: NextRequest) {
   // We still honor a web session cookie if one is present (set x-user-id so
   // web callers get the fast path), but we never REQUIRE it here.
   if (pathname.startsWith("/api/v1/")) {
+    // A browser on another site (including another obedworks.com site) must
+    // not be able to change anything here with the signed-in person's cookie.
+    // Browsers label every request with where it came from; the app signs its
+    // requests with a Bearer token and sends no such label. Reading is left
+    // alone: another site can't see the answer.
+    const changes = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+    const site = req.headers.get("sec-fetch-site");
+    const hasBearer = req.headers.get("authorization")?.toLowerCase().startsWith("bearer ") ?? false;
+    if (changes && !hasBearer && site !== null && site !== "same-origin" && site !== "none") {
+      return NextResponse.json({ ok: false, message: "This request came from another site." }, { status: 403 });
+    }
     const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
     if (token) {
       const verified = await verifySession(token);

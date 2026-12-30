@@ -84,6 +84,18 @@ async function main() {
   makePro(free);
   check("Pro covers two trailers", (await add(free, "Second Trailer", { kind: "trailer" })).status === 201 && (await add(free, "Third Trailer", { kind: "trailer" })).status === 402);
 
+  // Five at the same moment, from someone whose plan covers one: only one may stay.
+  const racer = await signUp("racer");
+  const raced = await Promise.all([1, 2, 3, 4, 5].map((n) => add(racer, `Race ${n}`, { kind: "trailer" })));
+  const kept = (await call("GET", "/api/v1/vehicles", { token: racer.token })).body.vehicles.filter((v) => v.kind === "trailer").length;
+  check("trailers added at the same moment can't slip past the limit", kept === 1 && raced.filter((r) => r.status === 201).length === 1, `${kept} kept; ${raced.map((r) => r.status)}`);
+
+  // A browser on another site, riding on a cookie, is turned away before anything else.
+  const crossSite = await fetch(`${API}/api/v1/households/leave`, { method: "POST", headers: { "sec-fetch-site": "same-site" } });
+  check("a state-changing request from another site is refused", crossSite.status === 403, String(crossSite.status));
+  const sameOrigin = await fetch(`${API}/api/v1/households/leave`, { method: "POST", headers: { "sec-fetch-site": "same-origin" } });
+  check("the site's own pages, and the app, are not", sameOrigin.status === 401 && (await call("GET", "/api/v1/me", { token: racer.token })).status === 200, String(sameOrigin.status));
+
   // ------------------------------------------------------------ engine hours
   console.log("\n# engine hours");
   const hours = (body, token = free.token, id = truck) => call("POST", `/api/v1/vehicles/${id}/hours`, { token, body });

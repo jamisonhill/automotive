@@ -74,6 +74,8 @@ function CheckRow({ label, detail, checked, stamp = 0, disabled, onChange }: { l
 export default function HouseholdPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [myId, setMyId] = useState<string | null>(null);
+  // "pro" or "free", as the server sees it. Null until it has answered.
+  const [plan, setPlan] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // Counts reloads, so each checkbox can fall back to what the server holds.
@@ -96,7 +98,10 @@ export default function HouseholdPage() {
     }
     if (households.ok) setOverview(households.data as unknown as Overview);
     else setError("Your household couldn't be loaded. Please try again.");
-    if (me.ok) setMyId(String(me.data.id));
+    if (me.ok) {
+      setMyId(String(me.data.id));
+      setPlan(typeof me.data.plan === "string" ? me.data.plan : null);
+    }
     setStamp((count) => count + 1);
   }, []);
 
@@ -183,12 +188,13 @@ export default function HouseholdPage() {
                 className="mt-1 block w-full rounded-md border border-border-subtle bg-bg-elevated px-3 py-2 text-sm"
                 value={name}
                 maxLength={60}
-                placeholder="Our Household"
+                placeholder="For example, The Hill Family"
+                required
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
             <fieldset>
-              <legend className="text-sm font-medium text-fg-primary">Your vehicles to share</legend>
+              <legend className="text-sm font-medium text-fg-primary">Vehicles You Share</legend>
               {overview.myVehicles.length === 0 && (
                 <p className="py-2 text-sm text-fg-secondary">You don&apos;t have any vehicles yet. You can share one after you add it.</p>
               )}
@@ -202,7 +208,7 @@ export default function HouseholdPage() {
               ))}
             </fieldset>
             <Button size="lg" disabled={busy || name.trim() === ""} onClick={() => change("POST", "/api/v1/households", { name: name.trim(), shareVehicleIds: toShare })}>
-              Create household
+              Create Household
             </Button>
           </Card>
 
@@ -219,8 +225,8 @@ export default function HouseholdPage() {
             </label>
             {pastedLink.trim() !== "" && pastedToken === "" && <p className="text-sm text-danger">That doesn&apos;t look like an invite link.</p>}
             {pastedToken !== "" && (
-              <Link href={`/invite?token=${encodeURIComponent(pastedToken)}`} className="text-sm text-accent hover:underline">
-                Open this invite
+              <Link href={`/invite?token=${encodeURIComponent(pastedToken)}`} className="flex min-h-11 items-center text-sm font-medium text-accent hover:underline">
+                Open This Invite
               </Link>
             )}
           </Card>
@@ -250,7 +256,7 @@ export default function HouseholdPage() {
                       </label>
                       <select
                         id={`role-${member.userId}`}
-                        className="rounded-md border border-border-subtle bg-bg-elevated px-2 py-2 text-sm"
+                        className="min-h-11 rounded-md border border-border-subtle bg-bg-elevated px-2 py-2 text-sm"
                         value={member.role}
                         disabled={busy}
                         onChange={(event) => change("PATCH", "/api/v1/households/members", { userId: member.userId, role: event.target.value })}
@@ -260,7 +266,7 @@ export default function HouseholdPage() {
                       </select>
                       <Button
                         variant="ghost"
-                        size="sm"
+                        size="md"
                         disabled={busy}
                         onClick={() => {
                           if (window.confirm(`Remove ${label} from the household? They lose access to its vehicles, and unused invite links stop working.`)) {
@@ -277,7 +283,7 @@ export default function HouseholdPage() {
             })}
           </Card>
 
-          <SectionHeading>Your vehicles to share</SectionHeading>
+          <SectionHeading>Vehicles You Share</SectionHeading>
           <Card className="p-4">
             {overview.myVehicles.length === 0 && <p className="text-sm text-fg-secondary">You don&apos;t have any vehicles yet.</p>}
             {overview.myVehicles.map((vehicle) => (
@@ -291,7 +297,7 @@ export default function HouseholdPage() {
               />
             ))}
             <p className="mt-2 text-xs text-fg-secondary">
-              {`Everyone in ${household.name} can see the vehicles you check, with their history. The rest stay private, and so do new ones until you share them. A vehicle's documents are never shared.`}
+              {`Changes save as you make them. Everyone in ${household.name} can see the vehicles you check, with their history. The rest stay private, and so do new ones until you share them. A vehicle's documents are never shared.`}
             </p>
           </Card>
 
@@ -322,10 +328,16 @@ export default function HouseholdPage() {
             <>
               <SectionHeading>Invite</SectionHeading>
               <Card className="space-y-3 p-4">
+                {plan === "free" && (
+                  <p className="text-sm text-fg-secondary">
+                    Inviting people is part of Domelight Pro. Upgrade in the Domelight app on your iPhone, under
+                    Settings, and the button below will work.
+                  </p>
+                )}
                 <label className="block text-sm text-fg-primary">
                   Access
                   <select
-                    className="mt-1 block w-full rounded-md border border-border-subtle bg-bg-elevated px-2 py-2 text-sm"
+                    className="mt-1 block min-h-11 w-full rounded-md border border-border-subtle bg-bg-elevated px-2 py-2 text-sm"
                     value={inviteRole}
                     onChange={(event) => setInviteRole(event.target.value as "member" | "viewer")}
                   >
@@ -333,15 +345,15 @@ export default function HouseholdPage() {
                     <option value="viewer">{ROLE_WORDS.viewer}</option>
                   </select>
                 </label>
-                <Button size="lg" disabled={busy} onClick={createInvite}>
-                  Create invite link
+                <Button size="lg" disabled={busy || plan === "free"} onClick={createInvite}>
+                  Create Invite Link
                 </Button>
                 {inviteLink && (
                   <div className="space-y-2">
                     {/* Shown once: the server keeps only a fingerprint of the link. */}
                     <p className="break-all rounded-md border border-border-subtle bg-bg-elevated p-2 text-xs text-fg-primary">{inviteLink}</p>
-                    <Button variant="secondary" size="sm" onClick={copyLink}>
-                      {copied ? "Copied" : "Copy link"}
+                    <Button variant="secondary" size="md" onClick={copyLink}>
+                      {copied ? "Copied" : "Copy Link"}
                     </Button>
                     <p className="text-xs text-fg-secondary">
                       Send it however you like. It works for one person and expires after a week. It won&apos;t be shown
@@ -363,7 +375,7 @@ export default function HouseholdPage() {
                             Expires {new Date(invite.expiresAt).toLocaleDateString("en-US", { month: "long", day: "numeric" })}
                           </p>
                         </div>
-                        <Button variant="ghost" size="sm" disabled={busy} onClick={() => change("DELETE", `/api/v1/households/invites/${invite.id}`)}>
+                        <Button variant="ghost" size="md" disabled={busy} onClick={() => change("DELETE", `/api/v1/households/invites/${invite.id}`)}>
                           Revoke
                         </Button>
                       </div>
@@ -384,13 +396,13 @@ export default function HouseholdPage() {
                 </p>
                 <Button
                   variant="secondary"
-                  size="sm"
+                  size="md"
                   disabled={busy}
                   onClick={() => {
                     if (window.confirm(`Leave ${household.name}?`)) void change("POST", "/api/v1/households/leave");
                   }}
                 >
-                  Leave household
+                  Leave Household
                 </Button>
               </Card>
             </>

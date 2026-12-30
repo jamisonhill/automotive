@@ -41,6 +41,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ vehicle
   const body = await parseJsonBody(req, schema);
   if (body instanceof Response) return body;
 
+  // Far beyond real use (a reading a day for 13 years); stops a script.
+  if ((await prisma.engineHoursReading.count({ where: { vehicleId } })) >= 5_000) {
+    return Response.json({ ok: false, code: "too_many", message: "This vehicle has reached the limit for hours readings." }, { status: 409 });
+  }
   const recordedAt = body.recordedAt ?? new Date();
   // Could go wrong: a date typed a year ahead. A day of slack for time zones.
   if (recordedAt.getTime() > Date.now() + 86_400_000) {

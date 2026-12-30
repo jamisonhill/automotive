@@ -23,7 +23,8 @@ export default async function EditIssuePage({
 
   const issue = await prisma.issue.findFirst({
     where: { id: issueId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
-    include: { vehicle: true },
+    // Only what the heading needs: a shared vehicle's VIN, plate and price stay with its owner.
+    include: { vehicle: { select: { id: true, year: true, make: true, model: true, userId: true } } },
   });
   if (!issue) notFound();
 

@@ -168,6 +168,9 @@ export async function saveNewFuelEntry(
   clientId: string | null = null,
 ): Promise<string> {
   return prisma.$transaction(async (tx) => {
+    // A trailer has no fuel to log, whichever door the fill-up comes through.
+    const vehicle = await tx.vehicle.findUnique({ where: { id: vehicleId }, select: { kind: true } });
+    if (vehicle?.kind === "trailer") throw new Error("A trailer has no fuel to log.");
     const created = await tx.fuelEntry.create({
       data: {
         vehicleId,

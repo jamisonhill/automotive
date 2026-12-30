@@ -31,7 +31,8 @@ export default async function EditTireSetPage({
 
   const set = await prisma.tireSet.findFirst({
     where: { id: setId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
-    include: { vehicle: true },
+    // Only what the heading needs: a shared vehicle's VIN, plate and price stay with its owner.
+    include: { vehicle: { select: { id: true, year: true, make: true, model: true, userId: true } } },
   });
   if (!set) notFound();
 
@@ -64,7 +65,7 @@ export default async function EditTireSetPage({
 
       <TireSetForm
         action={updateAction}
-        defaults={set}
+        defaults={(({ vehicle: _vehicle, ...fields }) => fields)(set)}
         showReplaceToggle={false}
         submitLabel="Save changes"
       />
