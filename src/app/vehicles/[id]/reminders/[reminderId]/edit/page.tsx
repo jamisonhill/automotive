@@ -27,6 +27,8 @@ export default async function EditReminderPage({
       id: reminderId,
       vehicleId: id,
       vehicle: loggableVehicleWhere(userId),
+      // The owner, or the member who added it.
+      OR: [{ vehicle: { userId } }, { createdByUserId: userId }],
     },
     // Only what the heading needs: a shared vehicle's VIN, plate and price stay with its owner.
     include: { vehicle: { select: { id: true, year: true, make: true, model: true, userId: true } } },

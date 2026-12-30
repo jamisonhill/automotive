@@ -190,6 +190,17 @@ async function main() {
   const serviceBody = { serviceType: "brake_pads", performedAt: day(150), odometer: 25500, diy: false, partsCost: 251, laborCost: 200 };
   check("service entries follow the same rule", (await call("PATCH", `/api/v1/vehicles/${van}/service/${ownersService}`, { token: member.token, body: serviceBody })).status === 403 && (await call("DELETE", `/api/v1/vehicles/${van}/service/${ownersService}`, { token: member.token })).status === 403 && (await call("DELETE", `/api/v1/vehicles/${van}/service/${membersService}`, { token: member.token })).status === 200 && (await call("PATCH", `/api/v1/vehicles/${van}/service/${ownersService}`, { token: owner.token, body: serviceBody })).status === 200);
   check("and so do other costs", (await call("DELETE", `${costs}/${tags}`, { token: member.token })).status === 404 && (await call("POST", costs, { token: member.token, body: { category: "toll", amount: 4.5, incurredAt: day(3) } })).status === 201 && (await call("DELETE", `${costs}/${tags}`, { token: owner.token })).status === 200);
+  // Reminders: a member changes only the ones they added; marking done stays open.
+  const reminderBody = { label: "Grease fittings", intervalMonths: 6 };
+  const remindersPath = `/api/v1/vehicles/${van}/reminders`;
+  const ownersReminder = (await call("POST", remindersPath, { token: owner.token, body: reminderBody })).body.id;
+  const membersReminder = (await call("POST", remindersPath, { token: member.token, body: { label: "Wash", intervalMonths: 1 } })).body.id;
+  result = await call("PATCH", `${remindersPath}/${ownersReminder}`, { token: member.token, body: reminderBody });
+  check("a member can't change the owner's reminder", result.status === 403 && result.body.code === "not_yours", show(result));
+  check("nor delete it", (await call("DELETE", `${remindersPath}/${ownersReminder}`, { token: member.token })).status === 403);
+  check("but can mark it done", (await call("POST", `${remindersPath}/${ownersReminder}/complete`, { token: member.token, body: {} })).status === 200);
+  check("a member can change and delete their own reminder", (await call("PATCH", `${remindersPath}/${membersReminder}`, { token: member.token, body: { label: "Wash and wax", intervalMonths: 2 } })).status === 200 && (await call("DELETE", `${remindersPath}/${membersReminder}`, { token: member.token })).status === 200);
+  check("the owner can change any reminder", (await call("PATCH", `${remindersPath}/${ownersReminder}`, { token: owner.token, body: reminderBody })).status === 200 && (await call("DELETE", `${remindersPath}/${ownersReminder}`, { token: owner.token })).status === 200);
   result = await call("GET", `/api/v1/vehicles/${van}/service`, { token: member.token });
   check("the whole service history is listed, newest first, for the maintenance record", result.status === 200 && result.body.entries.length === 1 && result.body.entries[0].label === "Brake pads" && result.body.entries[0].partsCost === 251, show(result));
   check("a stranger can't list it", (await call("GET", `/api/v1/vehicles/${van}/service`, { token: stranger.token })).status === 404);

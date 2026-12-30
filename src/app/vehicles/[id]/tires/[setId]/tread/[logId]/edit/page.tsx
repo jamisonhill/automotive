@@ -27,6 +27,8 @@ export default async function EditTreadDepthPage({
       id: logId,
       tireSetId: setId,
       tireSet: { vehicleId: id, vehicle: loggableVehicleWhere(userId) },
+      // The owner, or the member who added it.
+      OR: [{ tireSet: { vehicle: { userId } } }, { createdByUserId: userId }],
     },
     include: {
       tireSet: {

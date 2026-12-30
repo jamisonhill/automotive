@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { requireEntryChange, requireVehicleAccess } from "@/lib/access";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
@@ -32,7 +33,8 @@ export async function createReminder(
   _previousState: FormState,
   formData: FormData
 ): Promise<FormState> {
-  await requireVehicleOwnership(vehicleId);
+  // Anyone who can log on this vehicle may add a record; it is stamped as theirs.
+  const { actorId } = await requireVehicleAccess(vehicleId, "member");
   // safeParse (not parse) so bad input comes back to the form as a
   // message instead of throwing and replacing the page with an error.
   const result = reminderSchema.safeParse(formDataToObject(formData));
@@ -49,6 +51,7 @@ export async function createReminder(
 
   await prisma.reminder.create({
     data: {
+      createdByUserId: actorId,
       vehicleId,
       label: parsed.label,
       serviceType: parsed.serviceType ?? null,
@@ -89,6 +92,8 @@ export async function updateReminder(
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Reminder not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   await prisma.reminder.update({
     where: { id: reminderId },
@@ -177,7 +182,8 @@ const COMMON_REMINDER_DEFAULTS: {
  * vehicle stays on the reminders page after the create — no redirect.
  */
 export async function seedCommonReminders(vehicleId: string) {
-  await requireVehicleOwnership(vehicleId);
+  // Anyone who can log on this vehicle may add a record; it is stamped as theirs.
+  const { actorId } = await requireVehicleAccess(vehicleId, "member");
   const candidateTypes = COMMON_REMINDER_DEFAULTS.map((d) => d.serviceType);
   const existing = await prisma.reminder.findMany({
     where: { vehicleId, serviceType: { in: candidateTypes } },
@@ -200,6 +206,7 @@ export async function seedCommonReminders(vehicleId: string) {
         at: null,
       });
       rows.push({
+        createdByUserId: actorId,
         vehicleId,
         label: d.label,
         serviceType: d.serviceType,
@@ -227,6 +234,8 @@ export async function deleteReminder(vehicleId: string, reminderId: string) {
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Reminder not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   await prisma.reminder.delete({ where: { id: reminderId } });
 

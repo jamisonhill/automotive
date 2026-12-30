@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { requireEntryChange, requireVehicleAccess } from "@/lib/access";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
@@ -69,7 +70,8 @@ export async function createPressureLog(
   _previousState: FormState,
   formData: FormData
 ): Promise<FormState> {
-  await requireVehicleOwnership(vehicleId);
+  // Anyone who can log on this vehicle may add a record; it is stamped as theirs.
+  const { actorId } = await requireVehicleAccess(vehicleId, "member");
   // safeParse (not parse) so bad input comes back to the form as a
   // message instead of throwing and replacing the page with an error.
   const result = pressureLogSchema.safeParse(formDataToObject(formData));
@@ -80,6 +82,7 @@ export async function createPressureLog(
 
   await prisma.tirePressureLog.create({
     data: {
+      createdByUserId: actorId,
       vehicleId,
       tireSetId,
       recordedAt: parsed.recordedAt,
@@ -125,6 +128,8 @@ export async function updatePressureLog(
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Pressure log not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   const tireSetId = await resolveTireSetId(vehicleId, parsed.tireSetId);
 
@@ -163,6 +168,8 @@ export async function deletePressureLog(vehicleId: string, logId: string) {
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Pressure log not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   await prisma.tirePressureLog.delete({ where: { id: logId } });
 

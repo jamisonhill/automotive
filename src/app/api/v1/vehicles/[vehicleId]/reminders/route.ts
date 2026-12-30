@@ -66,6 +66,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
   const reminder = await prisma.reminder.create({
     data: {
       vehicleId,
+      createdByUserId: auth.userId,
       label: input.label,
       serviceType: input.serviceType ?? null,
       intervalMiles: input.intervalMiles ?? null,

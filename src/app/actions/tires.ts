@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { requireEntryChange, requireVehicleAccess } from "@/lib/access";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
@@ -50,7 +51,8 @@ export async function createTireSet(
   _previousState: FormState,
   formData: FormData
 ): Promise<FormState> {
-  await requireVehicleOwnership(vehicleId);
+  // Anyone who can log on this vehicle may add a record; it is stamped as theirs.
+  const { actorId } = await requireVehicleAccess(vehicleId, "member");
   // safeParse (not parse) so bad input comes back to the form as a
   // message instead of throwing and replacing the page with an error.
   const result = tireSetSchema.safeParse(formDataToObject(formData));
@@ -76,6 +78,7 @@ export async function createTireSet(
 
   const created = await prisma.tireSet.create({
     data: {
+      createdByUserId: actorId,
       vehicleId,
       brand: parsed.brand,
       model: parsed.model,
@@ -126,6 +129,8 @@ export async function updateTireSet(
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Tire set not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   await prisma.tireSet.update({
     where: { id: setId },
@@ -178,6 +183,8 @@ export async function removeTireSet(
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Tire set not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   await prisma.tireSet.update({
     where: { id: setId },
@@ -221,6 +228,8 @@ export async function deleteTireSet(vehicleId: string, setId: string) {
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Tire set not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   // Drop linked odometer readings (install + remove) so we don't leave
   // dangling rows. Pressure / tread logs cascade via the schema.

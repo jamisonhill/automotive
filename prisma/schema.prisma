@@ -526,6 +526,8 @@ model ServiceEntry {
 // -----------------------------------------------------------------------------
 model TireSet {
   id             String   @id @default(cuid())
+  // Who added this record. Null on rows older than this column: owner-only.
+  createdByUserId String?
   vehicleId      String
   vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   brand          String
@@ -555,6 +557,8 @@ model TireSet {
 // -----------------------------------------------------------------------------
 model TirePressureLog {
   id         String   @id @default(cuid())
+  // Who added this record. Null on rows older than this column: owner-only.
+  createdByUserId String?
   vehicleId  String
   vehicle    Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   tireSetId  String?
@@ -585,6 +589,8 @@ model TirePressureLog {
 // -----------------------------------------------------------------------------
 model TreadDepthLog {
   id         String   @id @default(cuid())
+  // Who added this record. Null on rows older than this column: owner-only.
+  createdByUserId String?
   tireSetId  String
   tireSet    TireSet  @relation(fields: [tireSetId], references: [id], onDelete: Cascade)
   recordedAt DateTime
@@ -606,6 +612,8 @@ model TreadDepthLog {
 // -----------------------------------------------------------------------------
 model Reminder {
   id             String   @id @default(cuid())
+  // Who added this record. Null on rows older than this column: owner-only.
+  createdByUserId String?
   vehicleId      String
   vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   label          String   // "Oil change", "Tire rotation"
@@ -711,6 +719,8 @@ model NotificationLog {
 // -----------------------------------------------------------------------------
 model Issue {
   id                     String    @id @default(cuid())
+  // Who added this record. Null on rows older than this column: owner-only.
+  createdByUserId String?
   vehicleId              String
   vehicle                Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   photos                 Photo[]   // damage/symptom shots (A.6)

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { requireEntryChange, requireVehicleAccess } from "@/lib/access";
 import { prisma } from "@/lib/db";
 import { type FormState, validationFailure } from "@/lib/form-state";
 import { requireVehicleOwnership } from "@/lib/queries";
@@ -104,7 +105,8 @@ export async function createIssue(
   _previousState: FormState,
   formData: FormData
 ): Promise<FormState> {
-  await requireVehicleOwnership(vehicleId);
+  // Anyone who can log on this vehicle may add a record; it is stamped as theirs.
+  const { actorId } = await requireVehicleAccess(vehicleId, "member");
   // safeParse (not parse) so bad input comes back to the form as a
   // message instead of throwing and replacing the page with an error.
   const result = issueSchema.safeParse(formDataToObject(formData));
@@ -130,6 +132,7 @@ export async function createIssue(
 
   const created = await prisma.issue.create({
     data: {
+      createdByUserId: actorId,
       vehicleId,
       symptom: parsed.symptom,
       status: parsed.status,
@@ -175,11 +178,13 @@ export async function updateIssue(
 
   const original = await prisma.issue.findUnique({
     where: { id: issueId },
-    select: { vehicleId: true, resolvedServiceEntryId: true },
+    select: { vehicleId: true, resolvedServiceEntryId: true, createdByUserId: true },
   });
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Issue not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   const resolvedAt = reconcileResolvedAt(parsed.status, parsed.resolvedAt);
   const resolvedServiceEntryId =
@@ -219,11 +224,13 @@ export async function deleteIssue(vehicleId: string, issueId: string) {
   await requireVehicleOwnership(vehicleId);
   const issue = await prisma.issue.findUnique({
     where: { id: issueId },
-    select: { vehicleId: true, resolvedServiceEntryId: true },
+    select: { vehicleId: true, resolvedServiceEntryId: true, createdByUserId: true },
   });
   if (!issue || issue.vehicleId !== vehicleId) {
     throw new Error("Issue not found");
   }
+  // Only the vehicle's owner, or the person who added this record, may change it.
+  await requireEntryChange(vehicleId, issue.createdByUserId);
 
   // If a service entry pointed to this issue as the fix, clear the reverse
   // link so we don't leave a dangling FK on the service entry.
