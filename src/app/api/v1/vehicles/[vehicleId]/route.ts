@@ -43,7 +43,7 @@ export async function GET(
   // Every active reminder with its status, worst-first, plus the odometer
   // estimate they were computed from. Same loader as the garage list, the
   // reminders list, the web and the email sweep.
-  const { odometer, reminders } = await loadVehicleReminderStatus(vehicleId, { activeOnly: true });
+  const { odometer, reminders, engineHours } = await loadVehicleReminderStatus(vehicleId, { activeOnly: true });
 
   const timeline = await buildTimeline([vehicleId], 50);
 
@@ -62,6 +62,11 @@ export async function GET(
       role: access.role,
       // Whether the household can see it, and whose it is if not the caller's.
       isShared: vehicle.householdId != null,
+      // "vehicle" or "trailer", and for a trailer, what usually pulls it.
+      kind: vehicle.kind,
+      towedByVehicleId: vehicle.towedByVehicleId,
+      // The newest engine-hours reading, or null when none has been recorded.
+      engineHours,
       // Used for work, and the unit's details (null when not filled in).
       work: {
         isWorkVehicle: vehicle.isWorkVehicle,
@@ -111,6 +116,20 @@ export async function PATCH(
   if (input instanceof Response) return input;
 
   const { nickname, year, make, model, trim, ...work } = input;
+  // What pulls a trailer must be one of the owner's own vehicles.
+  if (work.towedByVehicleId) {
+    const tractor = await prisma.vehicle.findFirst({
+      where: { id: work.towedByVehicleId, userId: access.vehicle.userId, isActive: true, kind: "vehicle" },
+      select: { id: true },
+    });
+    if (!tractor || access.vehicle.kind !== "trailer") {
+      return Response.json({ ok: false, message: "Choose one of your own vehicles to pull it." }, { status: 400 });
+    }
+  }
+  // A trailer is never a work vehicle itself: it rides on the one that pulls it.
+  if (access.vehicle.kind === "trailer" && work.isWorkVehicle) {
+    return Response.json({ ok: false, message: "A trailer can't be marked as used for work." }, { status: 400 });
+  }
   try {
     // One transaction: the work-vehicle limit is counted and the change
     // written together (see applyWorkFields).

@@ -50,6 +50,10 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
       serviceType: input.serviceType ?? null,
       intervalMiles: input.intervalMiles ?? null,
       intervalMonths: input.intervalMonths ?? null,
+      // Untouched unless the request says it knows about hours (see the schema).
+      ...(input.tracksHours !== undefined
+        ? { intervalHours: input.intervalHours ?? null, lastDoneHours: input.lastDoneHours ?? null }
+        : {}),
       lastDoneMiles: input.lastDoneMiles ?? null,
       lastDoneAt: input.lastDoneAt ?? null,
       isActive: input.isActive,

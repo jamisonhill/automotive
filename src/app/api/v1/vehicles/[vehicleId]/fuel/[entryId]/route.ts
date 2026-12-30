@@ -1,4 +1,4 @@
-import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
+import { canMutateEntry, resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { apiError, fuelUpdateBodySchema, parseJsonBody } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
@@ -81,6 +81,13 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
   // Look the row up before anything else so a bad id is a clean 404.
   const original = await prisma.fuelEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!original) return apiError(ENTRY_NOT_FOUND, 404);
+  // A member may change only what they logged; the owner, anything.
+  if (!canMutateEntry(access.role, original.createdByUserId, auth.userId)) {
+    return Response.json(
+      { ok: false, code: "not_yours", message: "Only the person who logged this, or the vehicle's owner, can change it." },
+      { status: 403 },
+    );
+  }
 
   const readingChanged =
     input.odometer !== original.odometer || input.filledAt.getTime() !== original.filledAt.getTime();
@@ -122,6 +129,12 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
 
   const entry = await prisma.fuelEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
+  if (!canMutateEntry(access.role, entry.createdByUserId, auth.userId)) {
+    return Response.json(
+      { ok: false, code: "not_yours", message: "Only the person who logged this, or the vehicle's owner, can change it." },
+      { status: 403 },
+    );
+  }
 
   // One transaction: the entry, its odometer reading (keeping it would leave
   // a dangling row pointing nowhere) and the MPG recompute.

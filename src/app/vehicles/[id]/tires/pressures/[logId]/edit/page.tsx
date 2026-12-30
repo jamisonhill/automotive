@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import {
@@ -29,7 +30,7 @@ export default async function EditPressureLogPage({
   const userId = await requireUserId();
 
   const log = await prisma.tirePressureLog.findFirst({
-    where: { id: logId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: logId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     include: { vehicle: true },
   });
   if (!log) notFound();

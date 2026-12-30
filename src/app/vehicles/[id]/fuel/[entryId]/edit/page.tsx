@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import { deleteFuelEntry, updateFuelEntry } from "@/app/actions/fuel";
@@ -21,7 +22,7 @@ export default async function EditFuelEntryPage({
   const userId = await requireUserId();
 
   const entry = await prisma.fuelEntry.findFirst({
-    where: { id: entryId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: entryId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     include: { vehicle: true },
   });
   if (!entry) notFound();

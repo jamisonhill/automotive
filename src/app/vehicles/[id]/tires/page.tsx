@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, Disc, Plus } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -30,7 +31,7 @@ export default async function TiresPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: {
       id: true,
       year: true,
@@ -45,6 +46,7 @@ export default async function TiresPage({
     },
   });
   if (!vehicle) notFound();
+  const canLog = (await prisma.vehicle.count({ where: { id, ...loggableVehicleWhere(userId) } })) > 0;
 
   const currentMiles = vehicle.odometerReadings[0]?.miles ?? null;
 
@@ -106,11 +108,14 @@ export default async function TiresPage({
         }
         backHref={`/vehicles/${vehicle.id}`}
         actions={
-          <Link href={`/vehicles/${vehicle.id}/tires/new`}>
-            <Button variant="primary" size="sm" aria-label="Install tires">
-              <Plus className="h-4 w-4" />
-            </Button>
-          </Link>
+          // Someone who can only view the vehicle gets no "add" button.
+          canLog ? (
+            <Link href={`/vehicles/${vehicle.id}/tires/new`}>
+              <Button variant="primary" size="sm" aria-label="Install tires">
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 

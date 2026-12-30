@@ -70,6 +70,8 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
       serviceType: input.serviceType ?? null,
       intervalMiles: input.intervalMiles ?? null,
       intervalMonths: input.intervalMonths ?? null,
+      intervalHours: input.intervalHours ?? null,
+      lastDoneHours: input.lastDoneHours ?? null,
       lastDoneMiles: lastDone.miles,
       lastDoneAt: lastDone.at,
       isActive: input.isActive,

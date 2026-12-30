@@ -54,10 +54,14 @@ export function occurrenceKey(
   level: OccurrenceLevel,
   lastDoneMiles: number | null,
   lastDoneAt: Date | null,
+  lastDoneHours: number | null = null,
 ): string {
   const miles = lastDoneMiles != null ? `m${lastDoneMiles}` : "m-";
   const day = lastDoneAt != null ? `d${lastDoneAt.toISOString().slice(0, 10)}` : "d-";
-  return `reminder:${reminderId}:${level}:from:${miles}:${day}`;
+  // Engine hours are added only for reminders that count them, so every key
+  // made before hours existed stays exactly as it was.
+  const hours = lastDoneHours != null ? `:h${lastDoneHours}` : "";
+  return `reminder:${reminderId}:${level}:from:${miles}:${day}${hours}`;
 }
 
 /**

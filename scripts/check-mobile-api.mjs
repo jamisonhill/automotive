@@ -484,7 +484,7 @@ async function main() {
   expect400(
     "POST /reminders with no interval is 400 with the documented message",
     await call("POST", `${base}/reminders`, { token: owner.token, body: { label: "No interval" } }),
-    "Set at least one interval (miles or months).",
+    "Set at least one interval (miles, months or hours).",
   );
   expect400(
     "POST /reminders with a blank label is 400",
@@ -521,8 +521,8 @@ async function main() {
   // The original eleven fields plus the numeric/flag fields added so the
   // phone can format reminders itself (see reminderJson in src/lib/reminders.ts).
   const reminderKeys = [
-    "daysRemaining", "detail", "dueDate", "dueMiles", "id", "intervalMiles",
-    "intervalMonths", "isActive", "label", "lastDoneAt", "lastDoneMiles",
+    "daysRemaining", "detail", "dueDate", "dueHours", "dueMiles", "hoursRemaining", "id", "intervalHours", "intervalMiles",
+    "intervalMonths", "isActive", "label", "lastDoneAt", "lastDoneHours", "lastDoneMiles",
     "lastDoneSource", "mileageIsEstimate", "milesRemaining", "needsLastDone",
     "noDataReason", "notes", "odometerConfidence", "serviceType", "status", "trigger",
   ];
@@ -616,7 +616,7 @@ async function main() {
     "GET /service/:id: documented fields, label + category derived from the catalog",
     JSON.stringify(Object.keys(serviceEntry).sort()) ===
       JSON.stringify([
-        "category", "customLabel", "diy", "id", "label", "laborCost", "notes", "odometer",
+        "category", "customLabel", "diy", "engineHours", "id", "label", "laborCost", "notes", "odometer",
         // Added by the service-detail work: the part/oil fields and the photo list.
         "oilFilterPart", "oilQuarts", "oilType", "oilViscosity", "partBrand", "partNumber",
         "partsCost", "performedAt", "photos", "serviceType", "shopName", "totalCost",
@@ -918,7 +918,7 @@ async function main() {
   expect400(
     "PATCH /reminders/:id with no interval is 400 with the documented message",
     await call("PATCH", `${base}/reminders/${inspectionReminder}`, { token: owner.token, body: { label: "x" } }),
-    "Set at least one interval (miles or months).",
+    "Set at least one interval (miles, months or hours).",
   );
   expect404("PATCH /reminders/:id unknown id is 404", await call("PATCH", `${base}/reminders/${MISSING}`, { token: owner.token, body: reminderPatch }));
   expect401("PATCH /reminders/:id without a token is 401", await call("PATCH", `${base}/reminders/${inspectionReminder}`, { body: reminderPatch }));
@@ -1061,7 +1061,7 @@ async function main() {
   check(
     "insights: response shape (legacy flat fields + allTime + last12Months + series)",
     JSON.stringify(Object.keys(insight).sort()) ===
-      JSON.stringify(["allTime", "avgMpg", "costPerMile", "fillupCount", "id", "last12Months", "name", "series", "totalSpent"]) &&
+      JSON.stringify(["allTime", "avgMpg", "cost", "costPerMile", "fillupCount", "id", "last12Months", "name", "series", "totalSpent"]) &&
       JSON.stringify(Object.keys(insight.allTime).sort()) ===
         JSON.stringify(["avgMpg", "costPerMile", "fillupCount", "measuredCost", "measuredGallons", "measuredMiles", "totalSpent"]) &&
       JSON.stringify(Object.keys(insight.last12Months).sort()) ===
@@ -1867,7 +1867,7 @@ async function main() {
     check("service/last returns exactly the shape of GET /service/:id", same(lastOil.body.entry, await getEntry(savedId)), JSON.stringify(lastOil.body.entry));
     check(
       "service/last has every documented key",
-      same(Object.keys(lastOil.body.entry).sort(), ["category", "customLabel", "diy", "id", "label", "laborCost", "notes", "odometer", "oilFilterPart", "oilQuarts", "oilType", "oilViscosity", "partBrand", "partNumber", "partsCost", "performedAt", "photos", "serviceType", "shopName", "totalCost"]),
+      same(Object.keys(lastOil.body.entry).sort(), ["category", "customLabel", "diy", "engineHours", "id", "label", "laborCost", "notes", "odometer", "oilFilterPart", "oilQuarts", "oilType", "oilViscosity", "partBrand", "partNumber", "partsCost", "performedAt", "photos", "serviceType", "shopName", "totalCost"]),
       Object.keys(lastOil.body.entry).sort().join(","),
     );
     // An OLD job typed in today: it is the newest row, but not the latest work.
@@ -1958,8 +1958,9 @@ async function main() {
         "…and it is listed last (oldest first)",
         same((await getEntry(savedId)).photos, [...wantPhotos, { id: memberPhoto, kind: "receipt" }]),
       );
-      expect("a member can PATCH a detail field", await patch(savedId, { ...queued, oilQuarts: 4.7 }, stranger.token), 200);
-      check("…and only that field changed", same(pick(await getEntry(savedId)), { ...details, oilQuarts: 4.7 }));
+      // Since 2026-12-30 a member changes only what they logged themselves.
+      expect("a member cannot PATCH an entry the owner logged (403)", await patch(savedId, { ...queued, oilQuarts: 4.7 }, stranger.token), 403, (b) => b.code === "not_yours");
+      check("…and nothing changed", same(pick(await getEntry(savedId)), details));
       setShare(null);
       expectNoAccess("with the share removed, service/last is 404 again", await last("oil_change", { token: stranger.token }));
     } else {

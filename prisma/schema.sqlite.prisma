@@ -223,6 +223,15 @@ model Vehicle {
   documents VehicleDocument[]
   trips      Trip[]
   defEntries DefEntry[]
+  engineHoursReadings EngineHoursReading[]
+  expenses   Expense[]
+
+  // 'vehicle' or 'trailer'. A trailer has no engine: no fuel, DEF or trips.
+  // It doesn't count toward the vehicle or work-vehicle limits (see
+  // src/lib/entitlements.ts trailerAllowance).
+  kind             String  @default("vehicle")
+  // The vehicle that usually pulls a trailer. A plain id, checked in code.
+  towedByVehicleId String?
 
   // --- Work vehicles -----------------------------------------------------------
   // "Used for work" turns on the trip log, state on fill-ups and the rest of
@@ -340,6 +349,9 @@ model FuelEntry {
   // push after an ambiguous failure collides here instead of duplicating.
   state String? // two-letter state or province where it was bought (work vehicles)
 
+  // Who logged it. Null on entries from before 2026-12-30: only the vehicle's
+  // owner can change those (src/lib/access.ts canMutateEntry).
+  createdByUserId String?
   clientId  String?
 
   createdAt DateTime @default(now())
@@ -441,6 +453,10 @@ model ServiceEntry {
   @@index([vehicleId, performedAt])
   @@index([vehicleId, serviceType])
   @@index([vehicleId, category])
+
+  // Who logged it (see FuelEntry), and the engine hours at the time, if given.
+  createdByUserId String?
+  engineHours     Float?
 }
 
 // -----------------------------------------------------------------------------
@@ -536,6 +552,9 @@ model Reminder {
   serviceType    String?  // matches ServiceEntry.serviceType for auto-update
   intervalMiles  Int?
   intervalMonths Int?
+  // Engine hours between services, and the hours it was last done at.
+  intervalHours  Int?
+  lastDoneHours  Float?
   lastDoneMiles  Int?
   lastDoneAt     DateTime?
   isActive       Boolean  @default(true)
@@ -857,4 +876,48 @@ model DefEntry {
   createdAt       DateTime @default(now())
 
   @@index([vehicleId, filledAt])
+}
+
+// -----------------------------------------------------------------------------
+// EngineHoursReading — a second meter beside the odometer, for vehicles and
+// equipment whose maintenance runs on engine hours. The current hours are the
+// newest reading's.
+// -----------------------------------------------------------------------------
+model EngineHoursReading {
+  id        String  @id @default(cuid())
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  hours      Float
+  recordedAt DateTime
+
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@index([vehicleId, recordedAt])
+}
+
+// -----------------------------------------------------------------------------
+// Expense — a cost that isn't fuel or service: insurance, a loan payment,
+// registration, tolls. Either one-time (counted on incurredAt) or repeating
+// monthly from incurredAt until endedAt (or still running when endedAt is null).
+// Feeds total cost and cost per mile (src/lib/cost-core.ts).
+// -----------------------------------------------------------------------------
+model Expense {
+  id        String  @id @default(cuid())
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  category       String // 'insurance' | 'payment' | 'registration' | 'permit' | 'toll' | 'parking' | 'wash' | 'other'
+  label          String?
+  amount         Float
+  incurredAt     DateTime
+  repeatsMonthly Boolean   @default(false)
+  endedAt        DateTime?
+  notes          String?
+
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@index([vehicleId, incurredAt])
 }

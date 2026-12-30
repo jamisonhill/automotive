@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere } from "@/lib/access";
 import { Download } from "lucide-react";
 import { notFound } from "next/navigation";
 
@@ -58,7 +59,7 @@ export default async function ExportPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();

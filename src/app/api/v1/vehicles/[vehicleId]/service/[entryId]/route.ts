@@ -1,4 +1,4 @@
-import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
+import { canMutateEntry, resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { apiError, parseJsonBody, serviceBodySchema } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
@@ -91,6 +91,13 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
 
   const original = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!original) return apiError(ENTRY_NOT_FOUND, 404);
+  // A member may change only what they logged; the owner, anything.
+  if (!canMutateEntry(access.role, original.createdByUserId, auth.userId)) {
+    return Response.json(
+      { ok: false, code: "not_yours", message: "Only the person who logged this, or the vehicle's owner, can change it." },
+      { status: 403 },
+    );
+  }
 
   // The client doesn't send a category. If the service type didn't change,
   // keep the stored category (the web form lets the user pick one that
@@ -129,6 +136,8 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
         diy: input.diy,
         shopName: input.shopName ?? null,
         notes: input.notes ?? null,
+        // Absent leaves the hours alone; null clears them.
+        engineHours: input.engineHours,
         // Detail fields, passed through exactly as parsed (no `?? null`):
         // Prisma skips a column whose value is `undefined` (key absent from
         // the body), writes NULL for `null`, and saves anything else.
@@ -186,6 +195,12 @@ export async function DELETE(_req: Request, { params }: RouteContext): Promise<R
 
   const entry = await prisma.serviceEntry.findFirst({ where: { id: entryId, vehicleId } });
   if (!entry) return apiError(ENTRY_NOT_FOUND, 404);
+  if (!canMutateEntry(access.role, entry.createdByUserId, auth.userId)) {
+    return Response.json(
+      { ok: false, code: "not_yours", message: "Only the person who logged this, or the vehicle's owner, can change it." },
+      { status: 403 },
+    );
+  }
 
   // Note the attached photos' file names while their rows still exist; the
   // files are removed further down, after the rows are gone.

@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import {
@@ -25,7 +26,7 @@ export default async function EditReminderPage({
     where: {
       id: reminderId,
       vehicleId: id,
-      vehicle: { isActive: true, userId },
+      vehicle: loggableVehicleWhere(userId),
     },
     include: { vehicle: true },
   });

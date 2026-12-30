@@ -50,6 +50,10 @@ export async function POST(
     return new Response("Not found", { status: 404 });
   }
 
+  if (access.vehicle.kind === "trailer") {
+    return Response.json({ ok: false, code: "is_trailer", message: "A trailer has no fuel to log." }, { status: 409 });
+  }
+
   const body = await parseJsonBody(req, fuelCreateBodySchema);
   if (body instanceof Response) return body;
   const { clientId, confirmOdometer, state, ...input } = body;
@@ -88,10 +92,12 @@ export async function POST(
 
   try {
     const id = await saveNewFuelEntry(vehicleId, input, clientId ?? null);
-    // Where it was bought, for the fuel-by-state report. Work vehicles only.
-    if (state && access.vehicle.isWorkVehicle) {
-      await prisma.fuelEntry.update({ where: { id }, data: { state } });
-    }
+    // Who logged it (decides who may change it later), and for a work
+    // vehicle, where it was bought.
+    await prisma.fuelEntry.update({
+      where: { id },
+      data: { createdByUserId: auth.userId, ...(state && access.vehicle.isWorkVehicle ? { state } : {}) },
+    });
     return Response.json({ ok: true, id, deduped: false });
   } catch (error) {
     // Two requests with the same clientId raced and the other one won: the

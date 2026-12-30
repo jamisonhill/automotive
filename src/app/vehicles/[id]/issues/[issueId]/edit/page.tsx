@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import { deleteIssue, updateIssue } from "@/app/actions/issues";
@@ -21,7 +22,7 @@ export default async function EditIssuePage({
   const userId = await requireUserId();
 
   const issue = await prisma.issue.findFirst({
-    where: { id: issueId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: issueId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     include: { vehicle: true },
   });
   if (!issue) notFound();

@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { AlertCircle, ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -36,10 +37,11 @@ export default async function IssuesPage({
   const activeFilter = isValidStatus(statusParam) ? statusParam : null;
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();
+  const canLog = (await prisma.vehicle.count({ where: { id, ...loggableVehicleWhere(userId) } })) > 0;
 
   // Pull all issues so we can compute counts for every filter chip in
   // a single round-trip. With <200 issues per vehicle ever, this is fine;
@@ -69,11 +71,14 @@ export default async function IssuesPage({
         }
         backHref={`/vehicles/${vehicle.id}`}
         actions={
-          <Link href={`/vehicles/${vehicle.id}/issues/new`}>
-            <Button variant="primary" size="sm" aria-label="Add issue">
-              <Plus className="h-4 w-4" />
-            </Button>
-          </Link>
+          // Someone who can only view the vehicle gets no "add" button.
+          canLog ? (
+            <Link href={`/vehicles/${vehicle.id}/issues/new`}>
+              <Button variant="primary" size="sm" aria-label="Add issue">
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 

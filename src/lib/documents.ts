@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { readdir, stat, unlink } from "node:fs/promises";
+import path from "node:path";
 
 import type { z } from "zod";
 
@@ -12,6 +14,7 @@ import {
   MAX_DOCUMENTS_PER_VEHICLE,
   sniffDocumentType,
 } from "@/lib/document-rules";
+import { dataDir } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { getEffectivePlan } from "@/lib/entitlements";
 import { UploadError } from "@/lib/photos";
@@ -57,8 +60,8 @@ const listed = { id: true, vehicleId: true, title: true, kind: true, mimeType: t
  * anyone the car is shared with is NOT its owner here. An archived (removed)
  * vehicle still counts, so its papers can still be read and deleted.
  */
-async function requireOwner(actorId: string, vehicleId: string): Promise<{ isActive: boolean; isWorkVehicle: boolean }> {
-  const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, userId: actorId }, select: { isActive: true, isWorkVehicle: true } });
+async function requireOwner(actorId: string, vehicleId: string): Promise<{ isActive: boolean; isWorkVehicle: boolean; kind: string }> {
+  const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, userId: actorId }, select: { isActive: true, isWorkVehicle: true, kind: true } });
   if (!vehicle) throw new DocumentError(404, "not_found", "Not found.");
   return vehicle;
 }
@@ -86,7 +89,7 @@ export async function assertCanAddDocument(actorId: string, vehicleId: string): 
   if (!vehicle.isActive) throw new DocumentError(404, "not_found", "Not found.");
   // A work vehicle keeps its papers on any plan (every work feature comes
   // with it); otherwise storing documents is part of Pro.
-  if (!vehicle.isWorkVehicle && (await getEffectivePlan(actorId)) !== "pro") {
+  if (!vehicle.isWorkVehicle && vehicle.kind !== "trailer" && (await getEffectivePlan(actorId)) !== "pro") {
     throw new DocumentError(402, "pro_required", "Storing documents is part of Domelight Pro.");
   }
   if ((await prisma.vehicleDocument.count({ where: { vehicleId } })) >= MAX_DOCUMENTS_PER_VEHICLE) throw tooMany();
@@ -103,7 +106,7 @@ export async function listDocuments(actorId: string, vehicleId: string) {
   return {
     documents,
     // So the app can explain itself before the person picks a file.
-    canAdd: vehicle.isActive && (vehicle.isWorkVehicle || (await getEffectivePlan(actorId)) === "pro"),
+    canAdd: vehicle.isActive && (vehicle.isWorkVehicle || vehicle.kind === "trailer" || (await getEffectivePlan(actorId)) === "pro"),
     limit: MAX_DOCUMENTS_PER_VEHICLE,
     maxBytes: MAX_DOCUMENT_BYTES,
   };
@@ -196,4 +199,46 @@ export async function readDocumentFile(storageKey: string): Promise<Buffer | nul
     console.error("[documents] a stored file could not be read:", error);
     return null;
   }
+}
+
+/**
+ * Remove document files that no record points at.
+ *
+ * A file can be left behind only if the server stops between writing a file
+ * and saving its record (or between deleting the record and the file). They
+ * are private papers, so they shouldn't linger. Run from the periodic sweep.
+ *
+ * Only for files kept on this server's own disk; with cloud storage there is
+ * no cheap way to list, and this returns 0. Files newer than an hour are left
+ * alone: an upload may be in the middle of that gap right now.
+ */
+export async function sweepOrphanedDocuments(now: Date = new Date()): Promise<number> {
+  if ((process.env.STORAGE_DRIVER ?? "local") !== "local") return 0;
+  const folder = path.join(dataDir(), "documents");
+  let names: string[];
+  try {
+    names = await readdir(folder);
+  } catch {
+    // Could go wrong: nobody has uploaded a document yet, so there's no folder.
+    return 0;
+  }
+  // Only names this code could have written: 32 hex characters and an extension.
+  const ours = names.filter((name) => /^[0-9a-f]{32}\.[a-z]+$/.test(name));
+  if (ours.length === 0) return 0;
+  const known = new Set(
+    (await prisma.vehicleDocument.findMany({ where: { storageKey: { in: ours } }, select: { storageKey: true } })).map((row) => row.storageKey),
+  );
+  let removed = 0;
+  for (const name of ours) {
+    if (known.has(name)) continue;
+    const file = path.join(folder, name);
+    try {
+      if (now.getTime() - (await stat(file)).mtimeMs < 60 * 60 * 1000) continue;
+      await unlink(file);
+      removed += 1;
+    } catch (error) {
+      console.error("[documents] could not remove an orphaned file:", error);
+    }
+  }
+  return removed;
 }

@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, History, Plus, Receipt, Wrench } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -29,10 +30,11 @@ export default async function ServicePage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();
+  const canLog = (await prisma.vehicle.count({ where: { id, ...loggableVehicleWhere(userId) } })) > 0;
 
   const entries = await prisma.serviceEntry.findMany({
     where: { vehicleId: id },
@@ -77,11 +79,14 @@ export default async function ServicePage({
                 <Receipt className="h-4 w-4" />
               </Button>
             </Link>
-            <Link href={`/vehicles/${vehicle.id}/service/new`}>
-              <Button variant="primary" size="sm" aria-label="Add service entry">
-                <Plus className="h-4 w-4" />
-              </Button>
-            </Link>
+            {/* Someone who can only view the vehicle gets no "add" button. */}
+            {canLog && (
+              <Link href={`/vehicles/${vehicle.id}/service/new`}>
+                <Button variant="primary" size="sm" aria-label="Add service entry">
+                  <Plus className="h-4 w-4" />
+                </Button>
+              </Link>
+            )}
           </div>
         }
       />

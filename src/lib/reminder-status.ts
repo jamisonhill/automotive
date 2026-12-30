@@ -35,6 +35,8 @@ export interface VehicleReminderStatus {
   odometer: OdometerEstimate;
   /** Every requested reminder, most urgent first, paused ones last. */
   reminders: ReminderComputed[];
+  /** The vehicle's newest engine-hours reading, or null when it has none. */
+  engineHours: number | null;
 }
 
 export interface LoadReminderStatusOptions {
@@ -65,7 +67,7 @@ export async function loadReminderStatuses(
   const result = new Map<string, VehicleReminderStatus>();
   if (vehicleIds.length === 0) return result;
 
-  const [reminders, readings] = await Promise.all([
+  const [reminders, readings, hourReadings] = await Promise.all([
     db.reminder.findMany({
       where: {
         vehicleId: { in: vehicleIds },
@@ -77,7 +79,17 @@ export async function loadReminderStatuses(
       orderBy: { recordedAt: "desc" },
       select: { vehicleId: true, miles: true, recordedAt: true },
     }),
+    // Engine hours: only the newest reading of each vehicle matters.
+    db.engineHoursReading.findMany({
+      where: { vehicleId: { in: vehicleIds } },
+      orderBy: { recordedAt: "desc" },
+      select: { vehicleId: true, hours: true },
+    }),
   ]);
+  const hoursByVehicle = new Map<string, number>();
+  for (const reading of hourReadings) {
+    if (!hoursByVehicle.has(reading.vehicleId)) hoursByVehicle.set(reading.vehicleId, reading.hours);
+  }
 
   // Only fetch service entries of the types some reminder actually tracks.
   // ("custom" never matches: every custom entry is a different job.)
@@ -90,7 +102,7 @@ export async function loadReminderStatuses(
     trackedTypes.length > 0
       ? await db.serviceEntry.findMany({
           where: { vehicleId: { in: vehicleIds }, serviceType: { in: trackedTypes } },
-          select: { vehicleId: true, serviceType: true, performedAt: true, odometer: true },
+          select: { vehicleId: true, serviceType: true, performedAt: true, odometer: true, engineHours: true },
         })
       : [];
 
@@ -109,7 +121,7 @@ export async function loadReminderStatuses(
   for (const entry of serviceEntries) {
     const key = `${entry.vehicleId}\u0000${entry.serviceType}`;
     const list = entriesByKey.get(key) ?? [];
-    list.push({ performedAt: entry.performedAt, odometer: entry.odometer });
+    list.push({ performedAt: entry.performedAt, odometer: entry.odometer, engineHours: entry.engineHours });
     entriesByKey.set(key, list);
   }
 
@@ -123,10 +135,11 @@ export async function loadReminderStatuses(
           r.serviceType ? (entriesByKey.get(`${vehicleId}\u0000${r.serviceType}`) ?? []) : [],
           { miles: odometer.miles, confidence: odometer.confidence },
           now,
+          hoursByVehicle.get(vehicleId) ?? null,
         ),
       )
       .sort(compareByUrgency);
-    result.set(vehicleId, { odometer, reminders: computed });
+    result.set(vehicleId, { odometer, reminders: computed, engineHours: hoursByVehicle.get(vehicleId) ?? null });
   }
 
   return result;

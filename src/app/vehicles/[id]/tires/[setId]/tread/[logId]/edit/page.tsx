@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import {
@@ -25,7 +26,7 @@ export default async function EditTreadDepthPage({
     where: {
       id: logId,
       tireSetId: setId,
-      tireSet: { vehicleId: id, vehicle: { isActive: true, userId } },
+      tireSet: { vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     },
     include: {
       tireSet: {

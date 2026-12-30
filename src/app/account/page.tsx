@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Download, LogOut, Mail, MessageSquare } from "lucide-react";
 import { format } from "date-fns";
 
@@ -129,6 +130,16 @@ export default async function AccountPage() {
           }
         />
         <AiScanExplanation className="border-t border-border-subtle pt-3 text-xs text-fg-muted" />
+      </Card>
+
+      <SectionHeading>Household</SectionHeading>
+      <Card className="p-4">
+        <Link href="/household" className="text-sm text-accent hover:underline">
+          Share vehicles with your household
+        </Link>
+        <p className="mt-2 text-xs text-fg-secondary">
+          Choose which vehicles the people you live with can see, and invite them.
+        </p>
       </Card>
 
       <SectionHeading>Your data</SectionHeading>

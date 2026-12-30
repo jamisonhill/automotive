@@ -1,5 +1,7 @@
 "use server";
 
+import { requireUserId } from "@/lib/session";
+import { requireEntryChange } from "@/lib/access";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -53,6 +55,7 @@ export async function createServiceEntry(
   formData: FormData
 ): Promise<FormState> {
   await requireVehicleOwnership(vehicleId);
+  const actorId = await requireUserId();
   // safeParse (not parse) so bad input comes back to the form as a
   // message instead of throwing and replacing the page with an error.
   const result = serviceSchema.safeParse(formDataToObject(formData));
@@ -85,6 +88,8 @@ export async function createServiceEntry(
     const created = await tx.serviceEntry.create({
       data: {
         vehicleId,
+        // Who logged it: decides who may change it later.
+        createdByUserId: actorId,
         category: parsed.category,
         serviceType: parsed.serviceType,
         customLabel:
@@ -177,6 +182,8 @@ export async function updateServiceEntry(
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Service entry not found");
   }
+  // A member may change only what they logged; the owner, anything.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   // Only question the odometer when this edit changes the reading or date.
   const readingChanged =
@@ -297,6 +304,7 @@ export async function deleteServiceEntry(vehicleId: string, entryId: string) {
   if (!entry || entry.vehicleId !== vehicleId) {
     throw new Error("Service entry not found");
   }
+  await requireEntryChange(vehicleId, entry.createdByUserId);
 
   // Note the file names of photos attached from the phone (receipts, before/
   // after shots) while their rows still exist; the files go further down.

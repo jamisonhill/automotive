@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import { createFuelEntry } from "@/app/actions/fuel";
@@ -20,7 +21,7 @@ export default async function NewFuelEntryPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...loggableVehicleWhere(userId) },
     include: {
       odometerReadings: { orderBy: { recordedAt: "desc" }, take: 1 },
     },

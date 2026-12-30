@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import {
@@ -24,7 +25,7 @@ export default async function EditServiceEntryPage({
   const userId = await requireUserId();
 
   const entry = await prisma.serviceEntry.findFirst({
-    where: { id: entryId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: entryId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     include: { vehicle: true },
   });
   if (!entry) notFound();

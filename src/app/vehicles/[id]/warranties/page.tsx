@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere } from "@/lib/access";
 import { ChevronRight, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -48,7 +49,7 @@ export default async function WarrantiesPage({
     : "active";
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: {
       id: true,
       year: true,

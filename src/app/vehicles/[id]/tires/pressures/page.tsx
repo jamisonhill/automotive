@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, Gauge, Plus } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -24,10 +25,11 @@ export default async function PressureLogsPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();
+  const canLog = (await prisma.vehicle.count({ where: { id, ...loggableVehicleWhere(userId) } })) > 0;
 
   const logs = await prisma.tirePressureLog.findMany({
     where: { vehicleId: id },
@@ -50,11 +52,14 @@ export default async function PressureLogsPage({
         }
         backHref={`/vehicles/${vehicle.id}/tires`}
         actions={
-          <Link href={`/vehicles/${vehicle.id}/tires/pressures/new`}>
-            <Button variant="primary" size="sm" aria-label="Log pressures">
-              <Plus className="h-4 w-4" />
-            </Button>
-          </Link>
+          // Someone who can only view the vehicle gets no "add" button.
+          canLog ? (
+            <Link href={`/vehicles/${vehicle.id}/tires/pressures/new`}>
+              <Button variant="primary" size="sm" aria-label="Log pressures">
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 

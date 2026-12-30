@@ -58,6 +58,8 @@ const restoreSchema = z.object({
     .min(1, "A date is required.")
     .pipe(z.coerce.date({ errorMap: () => ({ message: "Invalid date." }) }))
     .nullable(),
+  // Optional: older builds don't send it, and then the hours are left alone.
+  lastDoneHours: z.number().min(0).max(1_000_000).nullable().optional(),
 });
 const bodySchema = reminderCompleteBodySchema.extend({
   restore: z.preprocess((value) => (value === null ? undefined : value), restoreSchema.optional()),
@@ -95,7 +97,7 @@ export async function POST(
 
   const reminder = await prisma.reminder.findFirst({
     where: { id: reminderId, vehicleId },
-    select: { id: true, lastDoneMiles: true, lastDoneAt: true },
+    select: { id: true, lastDoneMiles: true, lastDoneAt: true, intervalHours: true, lastDoneHours: true },
   });
   if (!reminder) return apiError("Reminder not found.", 404);
 
@@ -103,7 +105,19 @@ export async function POST(
   const previous = {
     lastDoneMiles: reminder.lastDoneMiles,
     lastDoneAt: reminder.lastDoneAt?.toISOString() ?? null,
+    // For Undo. Null for a reminder that doesn't count engine hours.
+    lastDoneHours: reminder.lastDoneHours,
   };
+
+  // A reminder that counts engine hours is done "at the hours the meter shows
+  // now". Undo puts back what was there.
+  let nextHours = reminder.lastDoneHours;
+  if (input.restore) {
+    if (input.restore.lastDoneHours !== undefined) nextHours = input.restore.lastDoneHours;
+  } else if (reminder.intervalHours != null) {
+    const { engineHours } = await loadVehicleReminderStatus(vehicleId, { now });
+    if (engineHours != null) nextHours = engineHours;
+  }
 
   let nextMiles: number | null;
   let nextAt: Date | null;
@@ -136,7 +150,7 @@ export async function POST(
 
   await prisma.reminder.update({
     where: { id: reminderId },
-    data: { lastDoneAt: nextAt, lastDoneMiles: nextMiles },
+    data: { lastDoneAt: nextAt, lastDoneMiles: nextMiles, lastDoneHours: nextHours },
   });
 
   // Re-read through the shared loader so the response shows the status the

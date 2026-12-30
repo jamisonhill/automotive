@@ -35,6 +35,7 @@ export interface ServiceEntryRow {
   oilType: string | null;
   oilFilterPart: string | null;
   oilQuarts: number | null;
+  engineHours?: number | null;
   photos: { id: string; kind: string }[];
 }
 
@@ -79,6 +80,8 @@ export function serviceEntryJson(entry: ServiceEntryRow) {
     oilType: entry.oilType,
     oilFilterPart: entry.oilFilterPart,
     oilQuarts: entry.oilQuarts,
+    // The engine-hours meter when the work was done, or null.
+    engineHours: entry.engineHours ?? null,
     photos: entry.photos.map((photo) => ({ id: photo.id, kind: photo.kind })),
   };
 }

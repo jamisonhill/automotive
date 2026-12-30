@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, Fuel, Plus } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -42,10 +43,11 @@ export default async function FuelPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();
+  const canLog = (await prisma.vehicle.count({ where: { id, ...loggableVehicleWhere(userId) } })) > 0;
 
   const entries = await prisma.fuelEntry.findMany({
     where: { vehicleId: id },
@@ -76,11 +78,14 @@ export default async function FuelPage({
         }
         backHref={`/vehicles/${vehicle.id}`}
         actions={
-          <Link href={`/vehicles/${vehicle.id}/fuel/new`}>
-            <Button variant="primary" size="sm" aria-label="Add fill-up">
-              <Plus className="h-4 w-4" />
-            </Button>
-          </Link>
+          // Someone who can only view the vehicle gets no "add" button.
+          canLog ? (
+            <Link href={`/vehicles/${vehicle.id}/fuel/new`}>
+              <Button variant="primary" size="sm" aria-label="Add fill-up">
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 

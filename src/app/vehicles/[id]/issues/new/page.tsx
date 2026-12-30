@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import { createIssue } from "@/app/actions/issues";
@@ -21,7 +22,7 @@ export default async function NewIssuePage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...loggableVehicleWhere(userId) },
     include: {
       odometerReadings: { orderBy: { recordedAt: "desc" }, take: 1 },
       // Only repair/diagnostic entries are likely to be a "fix" for an

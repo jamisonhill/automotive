@@ -1,5 +1,6 @@
 import type {
   DefEntry,
+  Expense,
   FuelEntry,
   Issue,
   OdometerReading,
@@ -38,6 +39,7 @@ export const EXPORT_DATASETS = [
   "odometer",
   "trips",
   "def",
+  "costs",
 ] as const;
 export type ExportDataset = (typeof EXPORT_DATASETS)[number];
 
@@ -183,6 +185,16 @@ const TRIP_COLUMNS: CsvColumn<Trip>[] = [
   { header: "notes", value: (r) => r.notes },
 ];
 
+const EXPENSE_COLUMNS: CsvColumn<Expense>[] = [
+  { header: "date", value: (r) => r.incurredAt },
+  { header: "category", value: (r) => r.category },
+  { header: "label", value: (r) => r.label },
+  { header: "amount", value: (r) => r.amount },
+  { header: "repeats_monthly", value: (r) => r.repeatsMonthly },
+  { header: "ended", value: (r) => r.endedAt },
+  { header: "notes", value: (r) => r.notes },
+];
+
 const DEF_COLUMNS: CsvColumn<DefEntry>[] = [
   { header: "filled_at", value: (r) => r.filledAt },
   { header: "gallons", value: (r) => r.gallons },
@@ -196,6 +208,8 @@ export async function buildDatasetCsv(
   dataset: ExportDataset
 ): Promise<string> {
   switch (dataset) {
+    case "costs":
+      return toCsv(await prisma.expense.findMany({ where: { vehicleId }, orderBy: { incurredAt: "asc" } }), EXPENSE_COLUMNS);
     case "trips":
       return toCsv(await prisma.trip.findMany({ where: { vehicleId }, orderBy: { startedAt: "asc" } }), TRIP_COLUMNS);
     case "def":

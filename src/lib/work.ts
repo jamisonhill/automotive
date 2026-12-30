@@ -58,6 +58,10 @@ export async function requireWorkVehicle(
 ): Promise<{ role: VehicleRole }> {
   const access = await resolveVehicleAccess(actorId, vehicleId);
   if (!access || !roleAtLeast(access.role, min)) throw new WorkError(404, "not_found", "Not found.");
+  // A trailer has no engine and isn't driven on its own: no trips or DEF.
+  if (options.adding && access.vehicle.kind === "trailer") {
+    throw new WorkError(409, "not_work_vehicle", "Log this on the vehicle that pulls the trailer.");
+  }
   if (options.adding && !access.vehicle.isWorkVehicle) {
     throw new WorkError(409, "not_work_vehicle", "Turn on Used for Work for this vehicle first.");
   }

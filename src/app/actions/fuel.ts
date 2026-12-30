@@ -1,5 +1,6 @@
 "use server";
 
+import { requireEntryChange } from "@/lib/access";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -81,7 +82,9 @@ export async function createFuelEntry(
     }
 
     // Entry + odometer row + MPG recompute, all or nothing.
-    await saveNewFuelEntry(vehicleId, { ...parsed, octane: parsed.octane ?? null });
+    const entryId = await saveNewFuelEntry(vehicleId, { ...parsed, octane: parsed.octane ?? null });
+    // Who logged it: decides who may change it later.
+    await prisma.fuelEntry.update({ where: { id: entryId }, data: { createdByUserId: await requireUserId() } });
   }
 
   revalidatePath(`/vehicles/${vehicleId}`);
@@ -112,6 +115,8 @@ export async function updateFuelEntry(
   if (!original || original.vehicleId !== vehicleId) {
     throw new Error("Fuel entry not found");
   }
+  // A member may change only what they logged; the owner, anything.
+  await requireEntryChange(vehicleId, original.createdByUserId);
 
   // Only question the odometer when this edit changes the reading or its
   // date — fixing a price on an old entry shouldn't raise a warning.
@@ -150,6 +155,7 @@ export async function deleteFuelEntry(vehicleId: string, entryId: string) {
   if (!entry || entry.vehicleId !== vehicleId) {
     throw new Error("Fuel entry not found");
   }
+  await requireEntryChange(vehicleId, entry.createdByUserId);
 
   // One transaction: the entry, its odometer reading (keeping it would
   // leave a dangling row pointing nowhere) and the MPG recompute.

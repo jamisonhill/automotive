@@ -155,6 +155,9 @@ const serviceFields = {
   ),
   oilFilterPart: clearableText(120),
   oilQuarts: clearable(oilQuartsRule(z.number())),
+  // The engine-hours meter when the work was done (optional; hours reminders
+  // count from it).
+  engineHours: clearable(z.number().min(0).max(1_000_000)),
 };
 
 /**
@@ -224,6 +227,13 @@ export const reminderBodySchema = z
     serviceType: optionalText(60),
     intervalMiles: nullable(z.number().int().min(1).max(MAX_MILES)),
     intervalMonths: nullable(z.number().int().min(1).max(1200)),
+    // Engine hours between services, and the hours it was last done at.
+    intervalHours: nullable(z.number().int().min(1).max(100_000)),
+    lastDoneHours: nullable(z.number().min(0).max(1_000_000)),
+    // Sent by app builds that know about hours: true or false says the hours
+    // fields above are the whole truth. Absent (older builds) means "leave the
+    // reminder's hours as they are" when it is edited.
+    tracksHours: z.boolean().optional(),
     lastDoneMiles: nullable(miles),
     lastDoneAt: nullable(isoDate),
     isActive: flag(true),
@@ -232,10 +242,10 @@ export const reminderBodySchema = z
   .superRefine((value, ctx) => {
     // A reminder with no interval has no due-date math — same rule and
     // message as the web form.
-    if (value.intervalMiles == null && value.intervalMonths == null) {
+    if (value.intervalMiles == null && value.intervalMonths == null && value.intervalHours == null) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Set at least one interval (miles or months).",
+        message: "Set at least one interval (miles, months or hours).",
         path: ["intervalMiles"],
       });
     }
@@ -269,6 +279,9 @@ export const vehicleUpdateBodySchema = z.object({
   make: z.string().trim().min(1, "Make is required").max(60),
   model: z.string().trim().min(1, "Model is required").max(60),
   trim: optionalText(60),
+  // For a trailer: the vehicle that usually pulls it. Absent leaves it alone;
+  // null clears it. Checked against the owner's own vehicles in the route.
+  towedByVehicleId: z.string().min(1).max(64).nullable().optional(),
   // The work fields (lib/work-rules.ts). Each is optional and left alone when
   // absent, which is how every build before 7 sends this request.
   ...workVehicleFields,

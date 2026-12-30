@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import {
@@ -29,7 +30,7 @@ export default async function EditTireSetPage({
   const userId = await requireUserId();
 
   const set = await prisma.tireSet.findFirst({
-    where: { id: setId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: setId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     include: { vehicle: true },
   });
   if (!set) notFound();

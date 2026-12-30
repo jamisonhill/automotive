@@ -97,8 +97,9 @@ export async function canAddVehicle(userId: string): Promise<{
 
   // Count active vehicles this user owns. (Household vehicles are owned by their
   // creator; the free cap applies to the owner's own set.)
+  // Trailers have their own allowance (trailerAllowance below).
   const current = await prisma.vehicle.count({
-    where: { userId, isActive: true },
+    where: { userId, isActive: true, kind: { not: "trailer" } },
   });
 
   return { allowed: current < max, current, max: max === Infinity ? -1 : max };
@@ -146,6 +147,8 @@ export function workVehicleCount(userId: string, db: Prisma.TransactionClient = 
   return db.vehicle.count({
     where: {
       userId,
+      // A trailer is never a work vehicle in this count.
+      kind: { not: "trailer" },
       id: except ? { not: except } : undefined,
       OR: [
         { isActive: true, isWorkVehicle: true },
@@ -156,4 +159,16 @@ export function workVehicleCount(userId: string, db: Prisma.TransactionClient = 
       ],
     },
   });
+}
+
+/**
+ * Trailers: one for each work vehicle the plan covers (1 on Free, 2 on Pro,
+ * 5 or 10 on Fleet). They are never counted as vehicles or work vehicles.
+ */
+export async function trailerAllowance(userId: string): Promise<{ current: number; max: number }> {
+  const [current, max] = await Promise.all([
+    prisma.vehicle.count({ where: { userId, isActive: true, kind: "trailer" } }),
+    workVehicleLimit(userId),
+  ]);
+  return { current, max };
 }

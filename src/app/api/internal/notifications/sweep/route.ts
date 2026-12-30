@@ -1,3 +1,4 @@
+import { sweepOrphanedDocuments } from "@/lib/documents";
 import { timingSafeEqual } from "node:crypto";
 
 import { runReminderSweep } from "@/lib/notifications/reminder-sweep";
@@ -25,7 +26,13 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const result = await runReminderSweep();
-  return Response.json({ ok: true, ...result });
+  // Housekeeping that rides along: clear document files no record points at.
+  // Its failure must never stop reminders, so it is caught here.
+  const orphanedDocuments = await sweepOrphanedDocuments().catch((error) => {
+    console.error("[sweep] document cleanup failed:", error);
+    return 0;
+  });
+  return Response.json({ ok: true, ...result, orphanedDocuments });
 }
 
 /** Constant-time compare that tolerates unequal lengths without leaking them. */

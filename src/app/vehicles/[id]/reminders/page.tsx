@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { Bell, ChevronRight, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -34,7 +35,7 @@ export default async function RemindersPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: {
       id: true,
       year: true,
@@ -44,6 +45,7 @@ export default async function RemindersPage({
     },
   });
   if (!vehicle) notFound();
+  const canLog = (await prisma.vehicle.count({ where: { id, ...loggableVehicleWhere(userId) } })) > 0;
 
   // Status for every reminder (paused ones included) from the shared loader —
   // the same one the phone API and the email sweep use, so this page can
@@ -68,11 +70,14 @@ export default async function RemindersPage({
         }
         backHref={`/vehicles/${vehicle.id}`}
         actions={
-          <Link href={`/vehicles/${vehicle.id}/reminders/new`}>
-            <Button variant="primary" size="sm" aria-label="Add reminder">
-              <Plus className="h-4 w-4" />
-            </Button>
-          </Link>
+          // Someone who can only view the vehicle gets no "add" button.
+          canLog ? (
+            <Link href={`/vehicles/${vehicle.id}/reminders/new`}>
+              <Button variant="primary" size="sm" aria-label="Add reminder">
+                <Plus className="h-4 w-4" />
+              </Button>
+            </Link>
+          ) : undefined
         }
       />
 

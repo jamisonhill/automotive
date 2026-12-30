@@ -114,6 +114,8 @@ async function loadOwnedVehicles(userId: string) {
       documents: { orderBy: { createdAt: "asc" } },
       trips: { orderBy: { startedAt: "asc" } },
       defEntries: { orderBy: { filledAt: "asc" } },
+      expenses: { orderBy: { incurredAt: "asc" } },
+      engineHoursReadings: { orderBy: { recordedAt: "asc" } },
     },
   });
 }
@@ -168,6 +170,8 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
     documents,
     trips,
     defEntries,
+    expenses,
+    engineHoursReadings,
     ...vehicleFields
   } = vehicle;
 
@@ -180,11 +184,12 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
     baseline,
     odometerReadings,
     // Dropped: clientId — a retry token from the phone's offline queue.
-    fuelEntries: fuelEntries.map(({ clientId: _clientId, ...entry }) => entry),
+    // Also dropped: who logged it (an internal user id).
+    fuelEntries: fuelEntries.map(({ clientId: _clientId, createdByUserId: _createdByUserId, ...entry }) => entry),
     // Every other column is exported, including the part and oil details
     // (partBrand, partNumber, oilType, oilViscosity, oilFilterPart, oilQuarts).
     // Dropped: clientId — the phone's retry token, same as for fill-ups.
-    serviceEntries: serviceEntries.map(({ receiptPath, clientId: _clientId, ...entry }) => ({
+    serviceEntries: serviceEntries.map(({ receiptPath, clientId: _clientId, createdByUserId: _createdByUserId, ...entry }) => ({
       ...entry,
       /** Path of the receipt inside this export, if one was uploaded. */
       receiptFile: fileReference("receipts", receiptPath),
@@ -223,6 +228,10 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
     trips: trips.map(({ clientId: _clientId, createdByUserId: _createdByUserId, ...trip }) => trip),
     /** Diesel exhaust fluid bought for a work vehicle. */
     defEntries: defEntries.map(({ createdByUserId: _createdByUserId, ...entry }) => entry),
+    /** Costs other than fuel and service: insurance, payments, tolls. */
+    expenses: expenses.map(({ createdByUserId: _createdByUserId, ...expense }) => expense),
+    /** Readings of the engine-hours meter. */
+    engineHoursReadings: engineHoursReadings.map(({ createdByUserId: _createdByUserId, ...reading }) => reading),
     /** Warranty papers, receipts, manuals and the like. */
     documents: documents.map(({ storageKey, createdByUserId: _createdByUserId, ...document }) => ({
       ...document,
@@ -277,7 +286,7 @@ function buildReadme(params: {
     "    log's tireSetId is the id of a tire set. Fields ending in \"File\" (and",
     "    a photo's \"file\") are paths to files inside this archive.",
     "",
-    "csv/<vehicle>/fuel.csv, service.csv, tires.csv, reminders.csv, issues.csv, odometer.csv, trips.csv, def.csv",
+    "csv/<vehicle>/fuel.csv, service.csv, tires.csv, reminders.csv, issues.csv, odometer.csv, trips.csv, def.csv, costs.csv",
     "    The same records as spreadsheets, one folder per vehicle. The folder",
     "    name is the vehicle's name followed by its id; data.json lists it as",
     "    each vehicle's \"csvFolder\". These open in Excel, Numbers or Google",

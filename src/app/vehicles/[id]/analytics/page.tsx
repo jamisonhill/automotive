@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere } from "@/lib/access";
 import { TrendingUp } from "lucide-react";
 import { notFound } from "next/navigation";
 
@@ -37,7 +38,7 @@ export default async function AnalyticsPage({
   const [vehicle, fuelEntries, serviceEntries, tireSets, odometerReadings] =
     await Promise.all([
       prisma.vehicle.findFirst({
-        where: { id, userId, isActive: true },
+        where: { id, ...accessibleVehicleWhere(userId) },
         select: {
           id: true,
           year: true,

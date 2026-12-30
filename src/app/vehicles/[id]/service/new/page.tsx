@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import { createServiceEntry } from "@/app/actions/service";
@@ -20,7 +21,7 @@ export default async function NewServiceEntryPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...loggableVehicleWhere(userId) },
     include: {
       odometerReadings: { orderBy: { recordedAt: "desc" }, take: 1 },
     },

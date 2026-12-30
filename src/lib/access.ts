@@ -47,6 +47,24 @@ export function accessibleVehicleWhere(actorId: string) {
   };
 }
 
+/**
+ * Like accessibleVehicleWhere, but only vehicles the actor may LOG on: their
+ * own, or shared with them at "can view and log". Used by the website's
+ * "add" and "edit" pages, so someone with view-only access gets "not found"
+ * there, exactly as the actions behind those pages would answer.
+ */
+export function loggableVehicleWhere(actorId: string) {
+  const canLog = { in: ["owner", "member"] };
+  return {
+    isActive: true,
+    OR: [
+      { userId: actorId },
+      { household: { memberships: { some: { userId: actorId, role: canLog } } } },
+      { shares: { some: { userId: actorId, role: canLog } } },
+    ],
+  };
+}
+
 export function roleAtLeast(role: VehicleRole, min: VehicleRole): boolean {
   return RANK[role] >= RANK[min];
 }
@@ -131,4 +149,14 @@ export function canMutateEntry(
   if (role === "viewer") return false;
   // member: only their own entries.
   return entryCreatedByUserId != null && entryCreatedByUserId === actorId;
+}
+
+/**
+ * For a web action that changes or deletes one record: the actor must be able
+ * to log on the vehicle, and the record must be theirs (or they own the
+ * vehicle). Anything else is "not found".
+ */
+export async function requireEntryChange(vehicleId: string, entryCreatedByUserId: string | null): Promise<void> {
+  const { role, actorId } = await requireVehicleAccess(vehicleId, "member");
+  if (!canMutateEntry(role, entryCreatedByUserId, actorId)) notFound();
 }

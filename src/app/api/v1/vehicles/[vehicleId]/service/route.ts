@@ -131,10 +131,20 @@ export async function POST(
           oilViscosity: input.oilViscosity ?? null,
           oilFilterPart: input.oilFilterPart ?? null,
           oilQuarts: input.oilQuarts ?? null,
+          engineHours: input.engineHours ?? null,
+          // Who logged it: decides who may change it later.
+          createdByUserId: auth.userId,
           clientId,
         },
         select: { id: true },
       });
+
+      // Engine hours noted with the work are a meter reading too.
+      if (input.engineHours != null) {
+        await tx.engineHoursReading.create({
+          data: { vehicleId, hours: input.engineHours, recordedAt: input.performedAt, createdByUserId: auth.userId },
+        });
+      }
 
       // Mirror to the odometer timeline so current mileage stays up to date.
       await tx.odometerReading.create({

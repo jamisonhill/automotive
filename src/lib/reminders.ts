@@ -53,18 +53,22 @@ import type { OdometerConfidence } from "@/lib/odometer";
 export const DUE_SOON_DAYS = 30;
 /** Within 500 mi = "due soon" — roughly a week of normal driving. */
 export const DUE_SOON_MILES = 500;
+/** "Due soon" for a reminder counted in engine hours. */
+export const DUE_SOON_HOURS = 25;
 /**
  * Exchange rate used only to compare the two dimensions with each other
  * ("which runs out first?"): about 30 miles of driving per day.
  */
 const MILES_PER_DAY_EQUIVALENT = 30;
+/** The same idea for engine hours: about two hours of running a day. */
+const HOURS_PER_DAY_EQUIVALENT = 2;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export type ReminderStatus = "overdue" | "due_soon" | "ok" | "no_data";
 
 /** Which dimension produced the status (null for "no_data"). */
-export type ReminderTrigger = "miles" | "date";
+export type ReminderTrigger = "miles" | "date" | "hours";
 
 /** Where the effective last-done came from (null = there is none). */
 export type LastDoneSource = "service" | "manual";
@@ -88,7 +92,10 @@ export interface ReminderOdometer {
 }
 
 /** The minimum a service entry needs to carry for reminder math. */
-export type ServicePoint = Pick<ServiceEntry, "performedAt" | "odometer">;
+export type ServicePoint = Pick<ServiceEntry, "performedAt" | "odometer"> & {
+  /** Engine hours noted on the entry, when it has them. */
+  engineHours?: number | null;
+};
 
 /** A last-done point. Either half may be unknown. */
 export interface LastDone {
@@ -112,6 +119,12 @@ export interface ReminderComputed {
   milesRemaining: number | null;
   /** Days to go (negative = overdue). Null when not computable. */
   daysRemaining: number | null;
+  /** Engine hours it was last done at, when the reminder counts hours. */
+  lastDoneHours: number | null;
+  /** Engine hours at which it is due, or null if not computable. */
+  dueHours: number | null;
+  /** Engine hours to go (negative = overdue). Null when not computable. */
+  hoursRemaining: number | null;
   status: ReminderStatus;
   /** Which dimension the status (and the `detail` text) is based on. */
   trigger: ReminderTrigger | null;
@@ -303,7 +316,24 @@ export function lastDoneAfterServiceChange(
 export function pickTrigger(
   milesRemaining: number | null,
   daysRemaining: number | null,
+  hoursRemaining: number | null = null,
 ): ReminderTrigger | null {
+  if (hoursRemaining != null) {
+    // Hours against whichever of the other two would have won, by the same
+    // rules: the more urgent class first, then the one that runs out sooner.
+    const other = pickTrigger(milesRemaining, daysRemaining);
+    if (other == null) return "hours";
+    const otherClass =
+      other === "miles"
+        ? milesRemaining! <= 0 ? 2 : milesRemaining! <= DUE_SOON_MILES ? 1 : 0
+        : daysRemaining! <= 0 ? 2 : daysRemaining! <= DUE_SOON_DAYS ? 1 : 0;
+    const hoursClass = hoursRemaining <= 0 ? 2 : hoursRemaining <= DUE_SOON_HOURS ? 1 : 0;
+    if (hoursClass !== otherClass) return hoursClass > otherClass ? "hours" : other;
+    const otherDays = other === "miles" ? milesRemaining! / MILES_PER_DAY_EQUIVALENT : daysRemaining!;
+    // `<` keeps miles or the date as the tie-break, so a reminder that also
+    // counts hours never changes what an existing one says.
+    return hoursRemaining / HOURS_PER_DAY_EQUIVALENT < otherDays ? "hours" : other;
+  }
   if (milesRemaining == null && daysRemaining == null) return null;
   if (milesRemaining == null) return "date";
   if (daysRemaining == null) return "miles";
@@ -330,6 +360,8 @@ export function computeReminderStatus(
   matchingServiceEntries: ServicePoint[],
   odometer: ReminderOdometer,
   now: Date = new Date(),
+  /** The vehicle's current engine hours, when it has a reading. */
+  engineHours: number | null = null,
 ): ReminderComputed {
   const lastDone = resolveLastDone(reminder, matchingServiceEntries);
   const lastDoneMiles = lastDone.miles;
@@ -369,19 +401,32 @@ export function computeReminderStatus(
   const daysRemaining =
     dueDate != null ? Math.round((dueDate.getTime() - now.getTime()) / MS_PER_DAY) : null;
 
+  // Engine hours: last done is the later of what the reminder holds and the
+  // hours noted on the newest matching service entry (hours only go up).
+  const serviceHours = latestServiceEntry(matchingServiceEntries)?.engineHours ?? null;
+  const knownHours = [reminder.lastDoneHours, serviceHours].filter((value): value is number => value != null);
+  const lastDoneHours = knownHours.length > 0 ? Math.max(...knownHours) : null;
+  const dueHours =
+    reminder.intervalHours != null && lastDoneHours != null ? lastDoneHours + reminder.intervalHours : null;
+  // Rounded to a tenth: meters read in tenths, and 39.999 would be noise.
+  const hoursRemaining =
+    dueHours != null && engineHours != null ? Math.round((dueHours - engineHours) * 10) / 10 : null;
+
   // Status decision: overdue beats due_soon beats ok. "no_data" only when
   // neither dimension produced a remaining number.
   let status: ReminderStatus;
-  if (milesRemaining == null && daysRemaining == null) {
+  if (milesRemaining == null && daysRemaining == null && hoursRemaining == null) {
     status = "no_data";
   } else if (
     (milesRemaining != null && milesRemaining <= 0) ||
-    (daysRemaining != null && daysRemaining <= 0)
+    (daysRemaining != null && daysRemaining <= 0) ||
+    (hoursRemaining != null && hoursRemaining <= 0)
   ) {
     status = "overdue";
   } else if (
     (milesRemaining != null && milesRemaining <= DUE_SOON_MILES) ||
-    (daysRemaining != null && daysRemaining <= DUE_SOON_DAYS)
+    (daysRemaining != null && daysRemaining <= DUE_SOON_DAYS) ||
+    (hoursRemaining != null && hoursRemaining <= DUE_SOON_HOURS)
   ) {
     status = "due_soon";
   } else {
@@ -392,7 +437,8 @@ export function computeReminderStatus(
   // user tells us when the work was last done.
   const needsLastDone =
     (reminder.intervalMiles != null && lastDoneMiles == null) ||
-    (reminder.intervalMonths != null && lastDoneAt == null);
+    (reminder.intervalMonths != null && lastDoneAt == null) ||
+    (reminder.intervalHours != null && lastDoneHours == null);
 
   let noDataReason: NoDataReason | null = null;
   if (status === "no_data") {
@@ -410,8 +456,11 @@ export function computeReminderStatus(
     dueDate,
     milesRemaining,
     daysRemaining,
+    lastDoneHours,
+    dueHours,
+    hoursRemaining,
     status,
-    trigger: pickTrigger(milesRemaining, daysRemaining),
+    trigger: pickTrigger(milesRemaining, daysRemaining, hoursRemaining),
     needsLastDone,
     noDataReason,
     odometerConfidence: dueMiles != null ? odometer.confidence : null,
@@ -425,9 +474,13 @@ export function computeReminderStatus(
  * Mirrors warranties.ts/expirationSortKey: combine days + miles into
  * one comparable scalar by treating ~10 mi as equivalent to 1 day.
  */
-export function urgencySortKey(c: Pick<ReminderComputed, "milesRemaining" | "daysRemaining">): number {
+export function urgencySortKey(
+  c: Pick<ReminderComputed, "milesRemaining" | "daysRemaining"> & { hoursRemaining?: number | null },
+): number {
   const m = c.milesRemaining;
   const d = c.daysRemaining;
+  // A reminder counted only in engine hours: about two hours to a day.
+  if (m == null && d == null && c.hoursRemaining != null) return c.hoursRemaining / HOURS_PER_DAY_EQUIVALENT;
   if (m != null && d != null) return Math.min(d, m / 10);
   if (d != null) return d;
   if (m != null) return m / 10 + 10000;
@@ -483,8 +536,15 @@ export function reminderDetail(
   milesRemaining: number | null,
   daysRemaining: number | null,
   noDataReason: NoDataReason | null = null,
+  hoursRemaining: number | null = null,
 ): string {
-  const trigger = pickTrigger(milesRemaining, daysRemaining);
+  const trigger = pickTrigger(milesRemaining, daysRemaining, hoursRemaining);
+  if (trigger === "hours" && hoursRemaining != null) {
+    const hours = Math.abs(hoursRemaining).toLocaleString("en-US", { maximumFractionDigits: 1 });
+    if (hoursRemaining < 0) return `overdue by ${hours} hr`;
+    if (hoursRemaining === 0) return "due now";
+    return `in ${hours} hr`;
+  }
   if (trigger === "miles" && milesRemaining != null) {
     if (milesRemaining < 0) return `overdue by ${withThousands(milesRemaining)} mi`;
     if (milesRemaining === 0) return "due now";
@@ -519,6 +579,11 @@ export interface ReminderJson {
   dueDate: string | null;
   milesRemaining: number | null;
   daysRemaining: number | null;
+  // Engine hours (added 2026-12-30). All null for a reminder that doesn't count hours.
+  intervalHours: number | null;
+  lastDoneHours: number | null;
+  dueHours: number | null;
+  hoursRemaining: number | null;
   trigger: ReminderTrigger | null;
   needsLastDone: boolean;
   noDataReason: NoDataReason | null;
@@ -543,7 +608,7 @@ export function reminderJson(c: ReminderComputed): ReminderJson {
     isActive: c.reminder.isActive,
     notes: c.reminder.notes,
     status: c.status,
-    detail: reminderDetail(c.milesRemaining, c.daysRemaining, c.noDataReason),
+    detail: reminderDetail(c.milesRemaining, c.daysRemaining, c.noDataReason, c.hoursRemaining),
     intervalMiles: c.reminder.intervalMiles,
     intervalMonths: c.reminder.intervalMonths,
     lastDoneMiles: c.lastDoneMiles,
@@ -553,6 +618,10 @@ export function reminderJson(c: ReminderComputed): ReminderJson {
     dueDate: c.dueDate?.toISOString() ?? null,
     milesRemaining: c.milesRemaining,
     daysRemaining: c.daysRemaining,
+    intervalHours: c.reminder.intervalHours ?? null,
+    lastDoneHours: c.lastDoneHours,
+    dueHours: c.dueHours,
+    hoursRemaining: c.hoursRemaining,
     trigger: c.trigger,
     needsLastDone: c.needsLastDone,
     noDataReason: c.noDataReason,

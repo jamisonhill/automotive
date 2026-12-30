@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere } from "@/lib/access";
 import { ChevronRight, History } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -30,7 +31,7 @@ export default async function ServiceTypeHistoryPage({
   if (serviceType === "custom") notFound();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();

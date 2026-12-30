@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere } from "@/lib/access";
 import { FileText, Receipt as ReceiptIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -31,7 +32,7 @@ export default async function ReceiptsGalleryPage({
   const userId = await requireUserId();
 
   const vehicle = await prisma.vehicle.findFirst({
-    where: { id, userId, isActive: true },
+    where: { id, ...accessibleVehicleWhere(userId) },
     select: { id: true, year: true, make: true, model: true, nickname: true },
   });
   if (!vehicle) notFound();

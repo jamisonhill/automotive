@@ -274,6 +274,11 @@ describe("item 5: detail text and structured fields", () => {
       dueDate: "2027-03-22T12:00:00.000Z",
       milesRemaining: -1200,
       daysRemaining: 90,
+      // Engine hours: all null for a reminder that doesn't count them.
+      intervalHours: null,
+      lastDoneHours: null,
+      dueHours: null,
+      hoursRemaining: null,
       trigger: "miles",
       needsLastDone: false,
       noDataReason: null,
@@ -368,5 +373,61 @@ describe("item 8a: unknown history", () => {
     assert.equal(computed.needsLastDone, false);
     assert.equal(computed.status, "ok");
     assert.equal(computed.milesRemaining, 2000);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Engine hours: a third way for a reminder to come due (added 2026-12-30).
+// ---------------------------------------------------------------------------
+describe("engine hours", () => {
+  const hoursOnly = (overrides = {}) => reminder({ intervalMiles: null, intervalHours: 250, lastDoneHours: 1000, ...overrides });
+  const none = { miles: null, confidence: "stale" };
+
+  test("due at last done + interval; fine, due soon and overdue at the boundaries", () => {
+    const at = (hours) => computeReminderStatus(hoursOnly(), [], none, NOW, hours);
+    assert.equal(at(1200).dueHours, 1250);
+    assert.equal(at(1200).hoursRemaining, 50);
+    assert.equal(at(1200).status, "ok");
+    assert.equal(at(1225).status, "due_soon"); // exactly 25 left
+    assert.equal(at(1224.9).status, "ok");
+    assert.equal(at(1250).status, "overdue"); // exactly 0 left
+    assert.equal(at(1260.5).hoursRemaining, -10.5);
+    assert.equal(at(1260.5).trigger, "hours");
+  });
+
+  test("no reading or no last-done: nothing to say, and it asks for the missing piece", () => {
+    const noReading = computeReminderStatus(hoursOnly(), [], none, NOW, null);
+    assert.equal(noReading.status, "no_data");
+    assert.equal(noReading.hoursRemaining, null);
+    const noLastDone = computeReminderStatus(hoursOnly({ lastDoneHours: null }), [], none, NOW, 1200);
+    assert.equal(noLastDone.status, "no_data");
+    assert.equal(noLastDone.needsLastDone, true);
+  });
+
+  test("a matching service entry with hours moves last done forward", () => {
+    const entries = [{ performedAt: day("2026-11-01"), odometer: 80000, engineHours: 1180 }];
+    const computed = computeReminderStatus(hoursOnly(), entries, none, NOW, 1200);
+    assert.equal(computed.lastDoneHours, 1180);
+    assert.equal(computed.hoursRemaining, 230);
+  });
+
+  test("the wording, and which of several triggers speaks", () => {
+    assert.equal(reminderDetail(null, null, null, 40), "in 40 hr");
+    assert.equal(reminderDetail(null, null, null, -5.5), "overdue by 5.5 hr");
+    assert.equal(reminderDetail(null, null, null, 0), "due now");
+    // Overdue by hours beats plenty of miles and days.
+    assert.equal(pickTrigger(3000, 200, -1), "hours");
+    // Overdue by miles beats hours that are merely due soon.
+    assert.equal(pickTrigger(-10, 200, 20), "miles");
+    // All comfortable: 100 hours is about 50 days, sooner than 90 days.
+    assert.equal(pickTrigger(null, 90, 100), "hours");
+    assert.equal(pickTrigger(null, 30, 100), "date");
+  });
+
+  test("a reminder that doesn't count hours is exactly as it was, whatever the meter says", () => {
+    const without = computeReminderStatus(reminder({ lastDoneMiles: 85540 }), [], observed(89300), NOW);
+    const withMeter = computeReminderStatus(reminder({ lastDoneMiles: 85540 }), [], observed(89300), NOW, 5000);
+    assert.deepEqual(reminderJson(withMeter), reminderJson(without));
+    assert.equal(pickTrigger(320, 14), pickTrigger(320, 14, null));
   });
 });

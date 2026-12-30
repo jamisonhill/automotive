@@ -1,3 +1,4 @@
+import { loggableVehicleWhere } from "@/lib/access";
 import { notFound } from "next/navigation";
 
 import { createTreadDepthLog } from "@/app/actions/tread-depth";
@@ -20,7 +21,7 @@ export default async function NewTreadDepthPage({
   const userId = await requireUserId();
 
   const set = await prisma.tireSet.findFirst({
-    where: { id: setId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: setId, vehicleId: id, vehicle: loggableVehicleWhere(userId) },
     include: {
       vehicle: {
         select: {

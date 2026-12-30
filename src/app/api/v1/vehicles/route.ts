@@ -3,7 +3,7 @@ import { z } from "zod";
 import { roleOnVehicle, roleRelations } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
-import { canAddVehicle } from "@/lib/entitlements";
+import { canAddVehicle, trailerAllowance } from "@/lib/entitlements";
 import { parseStoredGroups, visibleGroups } from "@/lib/garage-groups";
 import { garageVehicleWhere } from "@/lib/garage-view";
 import { personName, shareVehicles } from "@/lib/households";
@@ -70,6 +70,9 @@ export async function GET(): Promise<Response> {
       // Used for work (trip log and the rest), and its unit number if it has one.
       isWorkVehicle: v.isWorkVehicle,
       unitNumber: v.unitNumber,
+      // "vehicle" or "trailer", and what usually pulls a trailer.
+      kind: v.kind,
+      towedByVehicleId: v.towedByVehicleId,
     };
   });
 
@@ -104,6 +107,10 @@ const createSchema = z.object({
   currentMiles: z.number().int().min(0).max(5_000_000).optional(),
   // Private unless asked for. Ignored when the caller isn't in a household.
   shareWithHousehold: z.boolean().optional(),
+  // "trailer" adds a unit with no engine. Trailers aren't counted against the
+  // vehicle limit; see trailerAllowance in lib/entitlements.ts.
+  kind: z.enum(["vehicle", "trailer"]).optional(),
+  towedByVehicleId: z.string().min(1).max(64).optional(),
 });
 
 export async function POST(req: Request): Promise<Response> {
@@ -126,7 +133,31 @@ export async function POST(req: Request): Promise<Response> {
 
   // Free-plan cap check BEFORE writing. A 402 tells the app to route to the
   // paywall; the counts drive the "2 of 2 vehicles" copy.
-  const cap = await canAddVehicle(auth.userId);
+  const isTrailer = parsed.data.kind === "trailer";
+  if (isTrailer) {
+    const trailers = await trailerAllowance(auth.userId);
+    if (trailers.current >= trailers.max) {
+      return Response.json(
+        {
+          ok: false,
+          code: "trailer_limit",
+          message: `Your plan covers ${trailers.max === 1 ? "one trailer" : `${trailers.max} trailers`}, one for each work vehicle it covers.`,
+          current: trailers.current,
+          max: trailers.max,
+        },
+        { status: 402 },
+      );
+    }
+    // What pulls it must be one of the person's own vehicles (not a trailer).
+    if (parsed.data.towedByVehicleId) {
+      const tractor = await prisma.vehicle.findFirst({
+        where: { id: parsed.data.towedByVehicleId, userId: auth.userId, isActive: true, kind: "vehicle" },
+        select: { id: true },
+      });
+      if (!tractor) return Response.json({ ok: false, message: "Choose one of your own vehicles to pull it." }, { status: 400 });
+    }
+  }
+  const cap = isTrailer ? { allowed: true, current: 0, max: 0 } : await canAddVehicle(auth.userId);
   if (!cap.allowed) {
     return Response.json(
       {
@@ -150,6 +181,8 @@ export async function POST(req: Request): Promise<Response> {
         make: input.make,
         model: input.model,
         trim: input.trim?.trim() || null,
+        kind: isTrailer ? "trailer" : "vehicle",
+        towedByVehicleId: isTrailer ? (input.towedByVehicleId ?? null) : null,
       },
       select: { id: true, nickname: true, year: true, make: true, model: true },
     });
@@ -191,6 +224,8 @@ export async function POST(req: Request): Promise<Response> {
         nextDue: null,
         role: "owner",
         sharedBy: null,
+        kind: isTrailer ? "trailer" : "vehicle",
+        towedByVehicleId: isTrailer ? (input.towedByVehicleId ?? null) : null,
       },
     },
     { status: 201 },

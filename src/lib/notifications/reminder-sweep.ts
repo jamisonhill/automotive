@@ -141,8 +141,8 @@ export async function runReminderSweep(now: Date = new Date()): Promise<SweepRes
             reminderId: reminder.id,
             label: reminder.label,
             level: computed.status,
-            detail: reminderDetail(computed.milesRemaining, computed.daysRemaining),
-            key: occurrenceKey(reminder.id, computed.status, computed.lastDoneMiles, computed.lastDoneAt),
+            detail: reminderDetail(computed.milesRemaining, computed.daysRemaining, null, computed.hoursRemaining),
+            key: occurrenceKey(reminder.id, computed.status, computed.lastDoneMiles, computed.lastDoneAt, computed.lastDoneHours),
             legacyKey: legacyOccurrenceKey(reminder.id, computed.status, computed.dueMiles, computed.dueDate),
           });
         }

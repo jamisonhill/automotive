@@ -1,5 +1,6 @@
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
+import { costSummary, expenseTotal, milesDriven, serviceCostOf } from "@/lib/cost-core";
 import { garageVehicleWhere } from "@/lib/garage-view";
 import { type FuelRow, type FuelSummary, fuelSummary, mpgSeries, round1, round2, round3 } from "@/lib/fuel-core";
 
@@ -73,6 +74,17 @@ export async function GET(): Promise<Response> {
       missedFill: true,
     },
   });
+  // What each vehicle cost beyond fuel, and the odometer readings that say how
+  // far it went: four more queries for the whole garage, not four per vehicle.
+  const ids = vehicles.map((v) => v.id);
+  const [services, defEntries, expenses, readings] = await Promise.all([
+    prisma.serviceEntry.findMany({ where: { vehicleId: { in: ids } }, select: { vehicleId: true, performedAt: true, totalCost: true, partsCost: true, laborCost: true } }),
+    prisma.defEntry.findMany({ where: { vehicleId: { in: ids } }, select: { vehicleId: true, filledAt: true, totalCost: true } }),
+    prisma.expense.findMany({ where: { vehicleId: { in: ids } }, select: { vehicleId: true, amount: true, incurredAt: true, repeatsMonthly: true, endedAt: true } }),
+    prisma.odometerReading.findMany({ where: { vehicleId: { in: ids } }, select: { vehicleId: true, miles: true, recordedAt: true } }),
+  ]);
+  const of = <Row extends { vehicleId: string }>(rows: Row[], vehicleId: string) => rows.filter((row) => row.vehicleId === vehicleId);
+
   const rowsByVehicle = new Map<string, FuelRow[]>();
   for (const row of rows) {
     const list = rowsByVehicle.get(row.vehicleId) ?? [];
@@ -90,9 +102,25 @@ export async function GET(): Promise<Response> {
     const allTime = period(fuelSummary(fuel));
     const last12Months = { ...period(fuelSummary(fuel, { from: since })), since: since.toISOString() };
 
+    // Everything the vehicle cost in a period, and per mile driven in it.
+    const cost = (from?: Date) => {
+      const inside = (date: Date) => !from || date.getTime() >= from.getTime();
+      return costSummary({
+        fuel: fuel.filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
+        service: of(services, v.id).filter((row) => inside(row.performedAt)).reduce((sum, row) => sum + serviceCostOf(row), 0),
+        def: of(defEntries, v.id).filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
+        other: expenseTotal(of(expenses, v.id), { from, to: now }, now),
+        miles: milesDriven(of(readings, v.id), { from, to: now }),
+      });
+    };
+
     return {
       id: v.id,
       name: v.nickname ?? `${v.year} ${v.make} ${v.model}`,
+      // Total cost of running it (fuel, service, DEF and other costs) and the
+      // cost of each mile driven. `perMile` is null until the odometer shows
+      // miles in the period. Added 2026-12-30.
+      cost: { allTime: cost(), last12Months: cost(since) },
       // Legacy flat fields = all-time.
       avgMpg: allTime.avgMpg,
       totalSpent: allTime.totalSpent,

@@ -3,7 +3,7 @@
  * database here, so it can be unit-tested on its own.
  */
 
-export const TIMELINE_KINDS = ["fuel", "service", "issue", "trip"] as const;
+export const TIMELINE_KINDS = ["fuel", "service", "issue", "trip", "expense"] as const;
 export type TimelineKind = (typeof TIMELINE_KINDS)[number];
 
 /** Narrow a timeline request. Everything is optional. */

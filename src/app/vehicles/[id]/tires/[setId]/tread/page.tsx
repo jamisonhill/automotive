@@ -1,3 +1,4 @@
+import { accessibleVehicleWhere } from "@/lib/access";
 import { ChevronRight, Gauge, Plus, TrendingDown } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -34,7 +35,7 @@ export default async function TreadDepthPage({
   const userId = await requireUserId();
 
   const set = await prisma.tireSet.findFirst({
-    where: { id: setId, vehicleId: id, vehicle: { isActive: true, userId } },
+    where: { id: setId, vehicleId: id, vehicle: accessibleVehicleWhere(userId) },
     include: {
       vehicle: {
         select: {

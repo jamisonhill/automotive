@@ -59,6 +59,7 @@ test("entry shape: exactly the documented keys, in a stable order", () => {
     "oilType",
     "oilFilterPart",
     "oilQuarts",
+    "engineHours",
     "photos",
   ]);
 });

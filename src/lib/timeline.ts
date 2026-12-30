@@ -20,7 +20,7 @@ export interface TimelineItem {
   vehicleId: string;
   /** Display name for that vehicle: its nickname, else "year make model". */
   vehicleName: string;
-  kind: "fuel" | "service" | "issue" | "reminder" | "trip" | "def";
+  kind: "fuel" | "service" | "issue" | "reminder" | "trip" | "def" | "expense";
   title: string;
   subtitle: string;
   at: string; // ISO date
@@ -72,7 +72,7 @@ export async function buildTimelinePage(
   // Pull each source independently, newest-first, capped. One round-trip each,
   // in parallel — cheaper than a UNION view and keeps the per-kind formatting
   // here rather than in SQL.
-  const [vehicles, fuel, service, issues, trips, def] = await Promise.all([
+  const [vehicles, fuel, service, issues, trips, def, expenses] = await Promise.all([
     // Names for the vehicleName field on every item. A vehicle that somehow
     // isn't found (it shouldn't happen — callers pass ids they just loaded)
     // falls back to an empty name rather than throwing.
@@ -107,6 +107,11 @@ export async function buildTimelinePage(
     // DEF is bought at the pump, so it comes with the fill-ups.
     wanted.includes("fuel")
       ? prisma.defEntry.findMany({ where: { vehicleId: { in: vehicleIds }, filledAt: older }, orderBy: { filledAt: "desc" }, take })
+      : [],
+    // Other costs, listed on the day they were paid (a monthly one, on the day
+    // it started). Only when nothing narrower was asked for.
+    wanted.includes("expense")
+      ? prisma.expense.findMany({ where: { vehicleId: { in: vehicleIds }, incurredAt: older }, orderBy: { incurredAt: "desc" }, take })
       : [],
   ]);
 
@@ -213,6 +218,24 @@ export async function buildTimelinePage(
       title: "DEF",
       subtitle: parts.join(" · "),
       at: d.filledAt.toISOString(),
+      miles: null,
+      byName: null,
+      serviceTypeId: null,
+      category: null,
+    });
+  }
+
+  for (const e of expenses) {
+    const category = e.category.charAt(0).toUpperCase() + e.category.slice(1);
+    items.push({
+      id: `expense_${e.id}`,
+      entryId: e.id,
+      vehicleId: e.vehicleId,
+      vehicleName: nameFor(e.vehicleId),
+      kind: "expense",
+      title: e.label?.trim() || category,
+      subtitle: `$${e.amount.toFixed(2)}${e.repeatsMonthly ? " a month" : ""}`,
+      at: e.incurredAt.toISOString(),
       miles: null,
       byName: null,
       serviceTypeId: null,
