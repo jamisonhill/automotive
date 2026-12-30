@@ -31,6 +31,7 @@ Domelight is a vehicle record-keeping app for iPhone, with a website at domeligh
 
 - **Account:** your email address and a securely hashed password. We never store your password in readable form.
 - **What you enter:** your vehicles, fuel fill-ups, service records, odometer readings, tire and condition details, reminders, issues, and any notes you add.
+- **Work vehicles:** if you mark a vehicle as used for work, the details you add about it (such as a unit number or DOT number), the trips you log (dates, places, purpose, miles, and any load, customer or revenue you record), and the state where fuel was bought.
 - **Photos:** vehicle, receipt and fuel-pump photos you choose to add or scan.
 - **Documents:** files you choose to keep with a vehicle, such as warranty papers, receipts and manuals. Only you can see a vehicle's documents, even when the vehicle is shared with your household.
 - **Settings:** your choices about notifications and AI scanning, and when you made them.
