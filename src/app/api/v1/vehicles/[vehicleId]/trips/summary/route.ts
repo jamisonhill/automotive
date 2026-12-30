@@ -27,8 +27,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ vehicleI
       where: { vehicleId, startedAt: yearRange(year) },
       select: { startOdometer: true, endOdometer: true, purpose: true, isLoaded: true, revenue: true },
     }),
-    prisma.trip.findMany({ where: { vehicleId }, select: { startedAt: true } }),
+    // Only the first and last dates, not every trip ever logged.
+    prisma.trip.aggregate({ where: { vehicleId }, _min: { startedAt: true }, _max: { startedAt: true } }),
   ]);
-  const years = [...new Set(all.map((trip) => trip.startedAt.getUTCFullYear()))].sort((a, b) => b - a);
+  // Every year from the first trip to the last, newest first. (A year with no
+  // trips in between is offered too; it simply shows zeros.)
+  const [first, last] = [all._min.startedAt?.getUTCFullYear(), all._max.startedAt?.getUTCFullYear()];
+  const years = first != null && last != null ? Array.from({ length: last - first + 1 }, (_, index) => last - index) : [];
   return Response.json({ year, years, ...summarizeTrips(trips) });
 }

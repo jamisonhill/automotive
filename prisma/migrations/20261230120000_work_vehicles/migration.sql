@@ -1,5 +1,6 @@
 -- AlterTable
 ALTER TABLE "Vehicle" ADD COLUMN "isWorkVehicle" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Vehicle" ADD COLUMN "workEndedAt" DATETIME;
 ALTER TABLE "Vehicle" ADD COLUMN "unitNumber" TEXT;
 ALTER TABLE "Vehicle" ADD COLUMN "gvwrLbs" INTEGER;
 ALTER TABLE "Vehicle" ADD COLUMN "payloadLbs" INTEGER;

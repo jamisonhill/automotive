@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { activeFleetSize } from "@/lib/app-store/purchases";
-import { WORK_VEHICLE_LIMITS } from "@/lib/work-rules";
+import { WORK_SLOT_HOLD_DAYS, WORK_VEHICLE_LIMITS } from "@/lib/work-rules";
 
 import { prisma } from "@/lib/db";
 
@@ -130,7 +130,30 @@ export async function workVehicleLimit(userId: string, db: Prisma.TransactionCli
   return (await getEffectivePlan(userId)) === "pro" ? WORK_VEHICLE_LIMITS.pro : WORK_VEHICLE_LIMITS.free;
 }
 
-/** The active vehicles this person owns that are marked as used for work. */
-export function workVehicleCount(userId: string, db: Prisma.TransactionClient = prisma): Promise<number> {
-  return db.vehicle.count({ where: { userId, isActive: true, isWorkVehicle: true } });
+/**
+ * How many of this person's work-vehicle places are in use.
+ *
+ * Counted: every active vehicle they own that is marked as used for work, plus
+ * any vehicle (removed ones too) that stopped being one in the last
+ * WORK_SLOT_HOLD_DAYS and still holds trips, DEF entries or documents. A
+ * vehicle switched on by mistake and off again, with nothing logged, frees its
+ * place at once.
+ *
+ * @param except a vehicle to leave out: the one being switched back on.
+ */
+export function workVehicleCount(userId: string, db: Prisma.TransactionClient = prisma, except?: string): Promise<number> {
+  const heldSince = new Date(Date.now() - WORK_SLOT_HOLD_DAYS * 86_400_000);
+  return db.vehicle.count({
+    where: {
+      userId,
+      id: except ? { not: except } : undefined,
+      OR: [
+        { isActive: true, isWorkVehicle: true },
+        {
+          workEndedAt: { gt: heldSince },
+          OR: [{ trips: { some: {} } }, { defEntries: { some: {} } }, { documents: { some: {} } }],
+        },
+      ],
+    },
+  });
 }

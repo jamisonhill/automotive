@@ -41,6 +41,12 @@ function escapeCell(raw: unknown): string {
     s = Number.isFinite(raw) ? raw.toString() : "";
   } else {
     s = String(raw);
+    // Text that begins like a formula would be RUN by Excel or Sheets when
+    // the file is opened, and some of this text is typed by other people (a
+    // household member's trip notes). A leading apostrophe makes the
+    // spreadsheet treat it as plain text. Numbers never come this way, so a
+    // negative number is untouched.
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   }
   if (NEEDS_QUOTING.test(s)) {
     return `"${s.replaceAll('"', '""')}"`;

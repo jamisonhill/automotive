@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { resolveVehicleAccess, roleAtLeast, type VehicleRole } from "@/lib/access";
 import { prisma } from "@/lib/db";
 import { workVehicleCount, workVehicleLimit } from "@/lib/entitlements";
+import { WORK_SLOT_HOLD_DAYS } from "@/lib/work-rules";
 
 /*
  * Work vehicles: the parts that touch the database. The rules themselves are
@@ -41,15 +42,23 @@ export function workErrorResponse(error: WorkError): Response {
 }
 
 /**
- * Open a work vehicle for reading (`viewer`) or logging (`member`).
+ * Open a vehicle's work records for reading (`viewer`) or changing (`member`).
  *
- * A vehicle the person can't reach is "not found". One they can reach that
- * isn't marked as used for work answers 409, so the app can explain.
+ * A vehicle the person can't reach is "not found". Adding to one that isn't
+ * marked as used for work answers 409, so the app can explain.
  */
-export async function requireWorkVehicle(actorId: string, vehicleId: string, min: VehicleRole): Promise<{ role: VehicleRole }> {
+export async function requireWorkVehicle(
+  actorId: string,
+  vehicleId: string,
+  min: VehicleRole,
+  // Only ADDING needs the vehicle to be a work vehicle right now. Records
+  // already there stay readable, fixable and removable after it is switched
+  // off: a limit never locks anyone out of what they entered.
+  options: { adding?: boolean } = {},
+): Promise<{ role: VehicleRole }> {
   const access = await resolveVehicleAccess(actorId, vehicleId);
   if (!access || !roleAtLeast(access.role, min)) throw new WorkError(404, "not_found", "Not found.");
-  if (!access.vehicle.isWorkVehicle) {
+  if (options.adding && !access.vehicle.isWorkVehicle) {
     throw new WorkError(409, "not_work_vehicle", "Turn on Used for Work for this vehicle first.");
   }
   return { role: access.role };
@@ -70,23 +79,31 @@ export async function applyWorkFields(
   vehicleId: string,
   fields: Prisma.VehicleUncheckedUpdateInput & { isWorkVehicle?: boolean },
 ): Promise<void> {
-  if (fields.isWorkVehicle === true) {
-    const current = await tx.vehicle.findUnique({ where: { id: vehicleId }, select: { isWorkVehicle: true } });
-    if (current && !current.isWorkVehicle) {
-      const [count, limit] = [await workVehicleCount(ownerId, tx), await workVehicleLimit(ownerId, tx)];
-      if (count >= limit) {
-        throw new WorkError(
-          402,
-          "work_vehicle_limit",
-          limit === 1
-            ? "The free plan covers one work vehicle."
-            : `Your plan covers ${limit} work vehicles.`,
-          { current: count, max: limit },
-        );
-      }
+  const current = await tx.vehicle.findUnique({ where: { id: vehicleId }, select: { isWorkVehicle: true } });
+  const turningOn = fields.isWorkVehicle === true && current?.isWorkVehicle === false;
+  const turningOff = fields.isWorkVehicle === false && current?.isWorkVehicle === true;
+  if (turningOn) {
+    // This vehicle is left out of the count: switching the SAME vehicle back
+    // on never needs a second place.
+    const [count, limit] = [await workVehicleCount(ownerId, tx, vehicleId), await workVehicleLimit(ownerId, tx)];
+    if (count >= limit) {
+      const plan = limit === 1 ? "The free plan covers one work vehicle." : `Your plan covers ${limit} work vehicles.`;
+      throw new WorkError(
+        402,
+        "work_vehicle_limit",
+        `${plan} A place frees up ${WORK_SLOT_HOLD_DAYS} days after a vehicle with work records stops being used for work.`,
+        { current: count, max: limit },
+      );
     }
   }
-  await tx.vehicle.update({ where: { id: vehicleId }, data: fields });
+  await tx.vehicle.update({
+    where: { id: vehicleId },
+    data: {
+      ...fields,
+      // Note when it stopped, for the hold on its place (see workVehicleCount).
+      ...(turningOff ? { workEndedAt: new Date() } : turningOn ? { workEndedAt: null } : {}),
+    },
+  });
 }
 
 /** Limit and count for GET /me, so the app can say "2 of 5 work vehicles". */

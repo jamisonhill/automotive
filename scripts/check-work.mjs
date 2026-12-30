@@ -119,8 +119,28 @@ async function main() {
   check("their trips can still be logged", (await call("POST", `/api/v1/vehicles/${extras[3]}/trips`, { token: free.token, body: { startedAt: day(2), startOdometer: 1, endOdometer: 5, purpose: "business" } })).status === 201);
   const seventh = await addVehicle(free, "Seven");
   check("but a seventh can't be marked", (await edit(free, seventh, "Seven", { isWorkVehicle: true })).status === 402);
-  check("switching one off is always allowed", (await edit(free, extras[3], "x", { isWorkVehicle: false })).status === 200 && (await me(free)).workVehicleCount === 5);
+  result = await edit(free, extras[3], "x", { isWorkVehicle: false });
+  check("switching one off is always allowed; it has a trip, so its place is held", result.status === 200 && (await me(free)).workVehicleCount === 6, show(result));
+  check("its trips can still be read after it is switched off", (await call("GET", `/api/v1/vehicles/${extras[3]}/trips`, { token: free.token })).body.trips?.length === 1);
+  check("but no more can be added", (await call("POST", `/api/v1/vehicles/${extras[3]}/trips`, { token: free.token, body: { startedAt: day(2), startOdometer: 5, endOdometer: 9, purpose: "business" } })).status === 409);
   check("a refunded purchase counts for nothing", (() => { database.prepare("UPDATE StorePurchase SET expiresAt = ?, revokedAt = ? WHERE id = ?").run(day(-30), day(0), fleetPurchase); return true; })() && (await me(free)).fleetSize === 0);
+
+  // One place can't be passed from vehicle to vehicle.
+  const rotator = await signUp("rotator");
+  const [rotA, rotB] = [await addVehicle(rotator, "Rot A"), await addVehicle(rotator, "Rot B")];
+  await edit(rotator, rotA, "Rot A", { isWorkVehicle: true });
+  await edit(rotator, rotA, "Rot A", { isWorkVehicle: false });
+  check("switched on by mistake and off again, with nothing logged: the place is free at once", (await edit(rotator, rotB, "Rot B", { isWorkVehicle: true })).status === 200);
+  await call("POST", `/api/v1/vehicles/${rotB}/trips`, { token: rotator.token, body: { startedAt: day(2), startOdometer: 1, endOdometer: 5, purpose: "business" } });
+  await edit(rotator, rotB, "Rot B", { isWorkVehicle: false });
+  result = await edit(rotator, rotA, "Rot A", { isWorkVehicle: true });
+  check("after logging on one and switching it off, another can't take its place yet", result.status === 402 && /14 days/.test(result.body.message), show(result));
+  check("the same vehicle can be switched back on", (await edit(rotator, rotB, "Rot B", { isWorkVehicle: true })).status === 200);
+  await call("DELETE", `/api/v1/vehicles/${rotB}`, { token: rotator.token });
+  check("removing it doesn't free the place either", (await edit(rotator, rotA, "Rot A", { isWorkVehicle: true })).status === 402);
+  // (The server stores dates as milliseconds, so write one the same way.)
+  database.prepare("UPDATE Vehicle SET workEndedAt = ? WHERE id = ?").run(Date.now() - 15 * 86_400_000, rotB);
+  check("after the hold, the place is free", (await edit(rotator, rotA, "Rot A", { isWorkVehicle: true })).status === 200);
 
   // Two requests at once must not both pass a limit of one.
   const racer = await signUp("racer");
@@ -166,6 +186,7 @@ async function main() {
 
   // ------------------------------------------------------------------ trips
   console.log("\n# trips and the year");
+  check("a date centuries off, either way, is 400", (await call("POST", trips(owner), { token: owner.token, body: tripBody({ startedAt: "0001-01-01T00:00:00.000Z" }) })).status === 400 && (await call("POST", `/api/v1/vehicles/${truck}/def`, { token: owner.token, body: { filledAt: "9999-01-01T00:00:00.000Z", gallons: 2 } })).status === 400);
   check("ending below the start is 400", (await call("POST", trips(owner), { token: owner.token, body: tripBody({ endOdometer: 79000 }) })).status === 400);
   check("an unknown field is 400", (await call("POST", trips(owner), { token: owner.token, body: tripBody({ vehicleId: car }) })).status === 400);
   await call("POST", trips(owner), { token: owner.token, body: tripBody({ startedAt: day(8), startOdometer: 80400, endOdometer: 80500, purpose: "personal", destination: null, reason: null }) });
@@ -228,9 +249,10 @@ async function main() {
   check("a free work vehicle can hold documents, with the new kinds", result.status === 200 && result.body.document.kind === "inspection", show(result));
   check("its list says more can be added", (await call("GET", `/api/v1/vehicles/${soloTruck}/documents`, { token: solo.token })).body.canAdd === true);
   check("an ordinary vehicle on the free plan still needs Pro", (await upload(soloCar, "other")).status === 402);
-  await call("POST", `/api/v1/vehicles/${soloTruck}/trips`, { token: solo.token, body: tripBody({ reason: "EXPORT-MARKER-TRIP" }) });
+  await call("POST", `/api/v1/vehicles/${soloTruck}/trips`, { token: solo.token, body: tripBody({ reason: "EXPORT-MARKER-TRIP", customer: "=HYPERLINK(1)" }) });
   result = await call("GET", "/api/v1/export", { token: solo.token });
   check("the account export has trips.csv, def.csv and the trip itself", result.status === 200 && result.buffer.includes(Buffer.from("/trips.csv")) && result.buffer.includes(Buffer.from("/def.csv")) && result.buffer.includes(Buffer.from("EXPORT-MARKER-TRIP")), `status ${result.status}`);
+  check("text that looks like a formula is defused in the CSV", result.buffer.includes(Buffer.from(",'=HYPERLINK(1),")) && !result.buffer.includes(Buffer.from(",=HYPERLINK(1),")));
   result = await call("DELETE", "/api/v1/account", { token: solo.token, body: { password: PASSWORD } });
   check("deleting the account removes its trips", result.status === 200 && database.prepare("SELECT count(*) AS n FROM Trip WHERE reason = 'EXPORT-MARKER-TRIP'").get().n === 0, show(result));
 

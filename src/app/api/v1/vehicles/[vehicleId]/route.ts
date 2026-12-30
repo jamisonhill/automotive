@@ -154,7 +154,12 @@ export async function DELETE(
   const access = await resolveVehicleAccess(auth.userId, vehicleId);
   if (!access || access.role !== "owner") return new Response("Not found", { status: 404 });
 
-  await prisma.vehicle.update({ where: { id: vehicleId }, data: { isActive: false } });
+  await prisma.vehicle.update({
+    where: { id: vehicleId },
+    // A work vehicle that is removed keeps its place for a while, the same as
+    // one that is switched off (lib/entitlements.ts workVehicleCount).
+    data: { isActive: false, ...(access.vehicle.isWorkVehicle ? { workEndedAt: new Date() } : {}) },
+  });
 
   return Response.json({ ok: true });
 }

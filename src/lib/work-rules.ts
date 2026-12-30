@@ -23,6 +23,18 @@ export type TripPurpose = (typeof TRIP_PURPOSES)[number];
 
 export const FUEL_TYPES = ["gasoline", "diesel", "electric", "hybrid", "cng", "propane", "other"] as const;
 
+/**
+ * A vehicle that stops being a work vehicle while it still holds work records
+ * (trips, DEF, documents) keeps its place for this many days. Without this,
+ * one place could be passed from vehicle to vehicle to use the work features
+ * on all of them.
+ */
+export const WORK_SLOT_HOLD_DAYS = 14;
+/** The most trips one vehicle can hold. Far beyond real use; stops a script. */
+export const MAX_TRIPS_PER_VEHICLE = 20_000;
+/** The most trips one request lists. A year of several trips a day fits. */
+export const MAX_TRIPS_LISTED = 2_000;
+
 /** How many vehicles each plan may mark as used for work. */
 export const WORK_VEHICLE_LIMITS = { free: 1, pro: 2 } as const;
 
@@ -54,7 +66,16 @@ export const workVehicleFields = {
 };
 
 const odometer = z.number().int().min(0).max(5_000_000);
-const date = z.string().trim().min(1, "A date is required.").pipe(z.coerce.date({ errorMap: () => ({ message: "Invalid date." }) }));
+/** A day something happened: not before 1990, and not in the future (with a
+ *  day of slack for time zones). Keeps a slipped key from putting an entry
+ *  at the top of everyone's history, or in a year no report can show. */
+const date = z
+  .string()
+  .trim()
+  .min(1, "A date is required.")
+  .pipe(z.coerce.date({ errorMap: () => ({ message: "Invalid date." }) }))
+  .refine((value) => value.getTime() >= Date.UTC(1990, 0, 1), "That date is too far in the past.")
+  .refine((value) => value.getTime() <= Date.now() + 86_400_000, "That date is in the future.");
 /** The longest single trip accepted. Catches a slipped digit in the odometer. */
 export const MAX_TRIP_MILES = 10_000;
 
@@ -80,10 +101,6 @@ export const tripBodySchema = z
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["endOdometer"], message: "The ending odometer is lower than the starting one." });
     } else if (trip.endOdometer - trip.startOdometer > MAX_TRIP_MILES) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["endOdometer"], message: `That's more than ${MAX_TRIP_MILES.toLocaleString("en-US")} miles in one trip. Check the odometer readings.` });
-    }
-    // Could go wrong: a trip dated next year by a slipped key. A day of slack for time zones.
-    if (trip.startedAt.getTime() > Date.now() + 86_400_000) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["startedAt"], message: "That date is in the future." });
     }
   });
 export type TripBody = z.infer<typeof tripBodySchema>;

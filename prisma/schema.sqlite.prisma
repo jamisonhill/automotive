@@ -229,6 +229,9 @@ model Vehicle {
   // the work features. How many a person may mark depends on their plan
   // (src/lib/entitlements.ts workVehicleLimit). The rest describe the unit.
   isWorkVehicle Boolean @default(false)
+  // When it last stopped being a work vehicle (switched off, or removed while
+  // on). Its place stays taken for a while afterwards; see workVehicleCount.
+  workEndedAt   DateTime?
   unitNumber    String?
   gvwrLbs       Int? // gross vehicle weight rating
   payloadLbs    Int? // load capacity
