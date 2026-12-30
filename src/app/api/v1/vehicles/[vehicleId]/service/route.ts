@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { isUniqueViolation, syncOdometerMirror, WRITE_TRANSACTION } from "@/lib/fuel";
 import { findOdometerSuspect, odometerSuspectResponse } from "@/lib/odometer-check";
 import { syncRemindersWithServiceHistory } from "@/lib/reminder-advance";
+import { ENTRY_PHOTOS, serviceEntryJson } from "@/lib/service-entry-json";
 import { getServiceTypeById } from "@/lib/service-types";
 
 /**
@@ -44,6 +45,30 @@ import { getServiceTypeById } from "@/lib/service-types";
  * The body of a retry is NOT compared with the stored entry: the first one
  * wins. Without a clientId a repeated POST creates a second entry.
  */
+/**
+ * GET /api/v1/vehicles/:vehicleId/service → { entries: [...] }
+ *
+ * The vehicle's whole service history, newest first, each entry in the same
+ * shape as GET .../service/:id. For the phone's maintenance record. Anyone
+ * who can see the vehicle. Capped at 2,000 entries (decades of upkeep).
+ */
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ vehicleId: string }> },
+): Promise<Response> {
+  const auth = await apiAuth();
+  if (auth instanceof Response) return auth;
+  const { vehicleId } = await params;
+  if (!(await resolveVehicleAccess(auth.userId, vehicleId))) return new Response("Not found", { status: 404 });
+  const entries = await prisma.serviceEntry.findMany({
+    where: { vehicleId },
+    orderBy: [{ performedAt: "desc" }, { createdAt: "desc" }],
+    include: { photos: ENTRY_PHOTOS },
+    take: 2_000,
+  });
+  return Response.json({ entries: entries.map(serviceEntryJson) });
+}
+
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ vehicleId: string }> },
@@ -61,6 +86,12 @@ export async function POST(
 
   const input = await parseJsonBody(req, serviceCreateBodySchema);
   if (input instanceof Response) return input;
+
+  // A trailer may have no odometer. Its service is then logged at 0, which
+  // means "no reading": nothing is added to the mileage history and there is
+  // nothing to question.
+  const isTrailer = access.vehicle.kind === "trailer";
+  const noReading = isTrailer && input.odometer === 0;
   const clientId = input.clientId ?? null;
 
   // Idempotency: an earlier request with this clientId already created the
@@ -75,17 +106,19 @@ export async function POST(
     if (!existing) return null;
     // Make sure the entry's odometer row is there (repairs a half-finished
     // save; does nothing when the row already matches).
-    await prisma.$transaction(
-      (tx) =>
-        syncOdometerMirror(tx, {
-          vehicleId,
-          source: "service",
-          sourceId: existing.id,
-          miles: existing.odometer,
-          recordedAt: existing.performedAt,
-        }),
-      WRITE_TRANSACTION,
-    );
+    if (!(isTrailer && existing.odometer === 0)) {
+      await prisma.$transaction(
+        (tx) =>
+          syncOdometerMirror(tx, {
+            vehicleId,
+            source: "service",
+            sourceId: existing.id,
+            miles: existing.odometer,
+            recordedAt: existing.performedAt,
+          }),
+        WRITE_TRANSACTION,
+      );
+    }
     return Response.json({ ok: true, id: existing.id, deduped: true });
   };
   const earlier = await alreadySaved();
@@ -95,7 +128,7 @@ export async function POST(
   // "routine" (the catalog itself files "custom" under routine).
   const category = getServiceTypeById(input.serviceType)?.category ?? "routine";
 
-  if (!input.confirmOdometer) {
+  if (!input.confirmOdometer && !noReading) {
     const suspect = await findOdometerSuspect({
       vehicleId,
       miles: input.odometer,
@@ -147,15 +180,17 @@ export async function POST(
       }
 
       // Mirror to the odometer timeline so current mileage stays up to date.
-      await tx.odometerReading.create({
-        data: {
-          vehicleId,
-          miles: input.odometer,
-          recordedAt: input.performedAt,
-          source: "service",
-          sourceId: created.id,
-        },
-      });
+      if (!noReading) {
+        await tx.odometerReading.create({
+          data: {
+            vehicleId,
+            miles: input.odometer,
+            recordedAt: input.performedAt,
+            source: "service",
+            sourceId: created.id,
+          },
+        });
+      }
 
       // Bring every reminder that tracks this service type in step with the
       // service history, now that it has one more entry ("custom" is skipped

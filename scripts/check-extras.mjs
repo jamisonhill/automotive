@@ -73,6 +73,11 @@ async function main() {
   check("nor trips or DEF, and can't be marked as a work vehicle", (await call("POST", `/api/v1/vehicles/${trailer}/trips`, { token: free.token, body: { startedAt: day(1), startOdometer: 1, endOdometer: 2, purpose: "business" } })).status === 409 && (await call("POST", `/api/v1/vehicles/${trailer}/def`, { token: free.token, body: { filledAt: day(1), gallons: 1 } })).status === 409 && (await call("PATCH", `/api/v1/vehicles/${trailer}`, { token: free.token, body: { ...basics("Flatbed"), isWorkVehicle: true } })).status === 400);
   result = await call("POST", `/api/v1/vehicles/${trailer}/service`, { token: free.token, body: { serviceType: "wheel_bearing", performedAt: day(2), odometer: 0, diy: true } });
   check("but it has its own service history", result.status === 201 || result.status === 200, show(result));
+  check("a service with no hub odometer (0) adds no mileage reading", (await call("GET", `/api/v1/vehicles/${trailer}`, { token: free.token })).body.vehicle.currentMiles === null);
+  result = await call("POST", `/api/v1/vehicles/${trailer}/service`, { token: free.token, body: { serviceType: "tire_rotation", performedAt: day(1), odometer: 1200, diy: true } });
+  check("one with a hub reading does", result.status === 201 && (await call("GET", `/api/v1/vehicles/${trailer}`, { token: free.token })).body.vehicle.currentMiles === 1200, show(result));
+  result = await call("POST", `/api/v1/vehicles/${trailer}/service`, { token: free.token, body: { serviceType: "brake_pads", performedAt: new Date().toISOString(), odometer: 0, diy: true } });
+  check("and a later one at 0 is not questioned or counted", result.status === 201 && (await call("GET", `/api/v1/vehicles/${trailer}`, { token: free.token })).body.vehicle.currentMiles === 1200, show(result));
   result = await call("GET", `/api/v1/vehicles/${trailer}/documents`, { token: free.token });
   check("and can hold documents without Pro", result.status === 200 && result.body.canAdd === true, show(result));
   check("a trailer doesn't use a work-vehicle place", (await call("GET", "/api/v1/me", { token: free.token })).body.workVehicleCount === 0);
@@ -173,6 +178,9 @@ async function main() {
   const serviceBody = { serviceType: "brake_pads", performedAt: day(150), odometer: 25500, diy: false, partsCost: 251, laborCost: 200 };
   check("service entries follow the same rule", (await call("PATCH", `/api/v1/vehicles/${van}/service/${ownersService}`, { token: member.token, body: serviceBody })).status === 403 && (await call("DELETE", `/api/v1/vehicles/${van}/service/${ownersService}`, { token: member.token })).status === 403 && (await call("DELETE", `/api/v1/vehicles/${van}/service/${membersService}`, { token: member.token })).status === 200 && (await call("PATCH", `/api/v1/vehicles/${van}/service/${ownersService}`, { token: owner.token, body: serviceBody })).status === 200);
   check("and so do other costs", (await call("DELETE", `${costs}/${tags}`, { token: member.token })).status === 404 && (await call("POST", costs, { token: member.token, body: { category: "toll", amount: 4.5, incurredAt: day(3) } })).status === 201 && (await call("DELETE", `${costs}/${tags}`, { token: owner.token })).status === 200);
+  result = await call("GET", `/api/v1/vehicles/${van}/service`, { token: member.token });
+  check("the whole service history is listed, newest first, for the maintenance record", result.status === 200 && result.body.entries.length === 1 && result.body.entries[0].label === "Brake pads" && result.body.entries[0].partsCost === 251, show(result));
+  check("a stranger can't list it", (await call("GET", `/api/v1/vehicles/${van}/service`, { token: stranger.token })).status === 404);
   check("a stranger can't read or add costs", (await call("GET", costs, { token: stranger.token })).status === 404 && (await call("POST", costs, { token: stranger.token, body: { category: "toll", amount: 1, incurredAt: day(1) } })).status === 404);
 
   console.log(`\n${passed} passed, ${failed} failed`);

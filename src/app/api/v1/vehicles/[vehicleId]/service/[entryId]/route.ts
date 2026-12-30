@@ -110,7 +110,9 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
 
   const readingChanged =
     input.odometer !== original.odometer || input.performedAt.getTime() !== original.performedAt.getTime();
-  if (readingChanged && !input.confirmOdometer) {
+  // A trailer's service logged at 0 has no odometer reading (see the create route).
+  const noReading = access.vehicle.kind === "trailer" && input.odometer === 0;
+  if (readingChanged && !input.confirmOdometer && !noReading) {
     const suspect = await findOdometerSuspect({
       vehicleId,
       miles: input.odometer,
@@ -152,13 +154,17 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
 
     // Keep the linked odometer reading in step with the new date/mileage
     // (and create it if an older, half-finished save never did).
-    await syncOdometerMirror(tx, {
-      vehicleId,
-      source: "service",
-      sourceId: entryId,
-      miles: input.odometer,
-      recordedAt: input.performedAt,
-    });
+    if (noReading) {
+      await tx.odometerReading.deleteMany({ where: { sourceId: entryId, source: "service" } });
+    } else {
+      await syncOdometerMirror(tx, {
+        vehicleId,
+        source: "service",
+        sourceId: entryId,
+        miles: input.odometer,
+        recordedAt: input.performedAt,
+      });
+    }
 
     // Re-derive the matching reminders from the corrected history, in the
     // same transaction. Passing the entry as it was BEFORE the edit is what
