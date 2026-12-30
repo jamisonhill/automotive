@@ -1,3 +1,4 @@
+import { RowLink } from "@/components/row-link";
 import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, Gauge, Plus } from "lucide-react";
 import Link from "next/link";
@@ -67,19 +68,21 @@ export default async function PressureLogsPage({
         <Card className="py-10 text-center">
           <Gauge className="mx-auto mb-3 h-8 w-8 text-fg-muted" />
           <p className="mb-4 text-fg-secondary">No pressure checks yet.</p>
-          <Link href={`/vehicles/${vehicle.id}/tires/pressures/new`}>
-            <Button>
-              <Plus className="h-4 w-4" />
-              Log pressures
-            </Button>
-          </Link>
+          {canLog && (
+            <Link href={`/vehicles/${vehicle.id}/tires/pressures/new`}>
+              <Button>
+                <Plus className="h-4 w-4" />
+                Log pressures
+              </Button>
+            </Link>
+          )}
         </Card>
       ) : (
         <>
           <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
             Latest
           </h2>
-          <LatestPressureCard vehicleId={vehicle.id} log={latest} />
+          <LatestPressureCard vehicleId={vehicle.id} canLog={canLog} log={latest} />
 
           {older.length > 0 && (
             <>
@@ -90,7 +93,7 @@ export default async function PressureLogsPage({
                 {older.map((log) => (
                   <PressureLogRow
                     key={log.id}
-                    vehicleId={vehicle.id}
+                    vehicleId={vehicle.id} canLog={canLog}
                     log={log}
                   />
                 ))}
@@ -130,13 +133,17 @@ type LogWithTireSet = {
 
 function LatestPressureCard({
   vehicleId,
+  canLog,
   log,
 }: {
   vehicleId: string;
+  /** False for someone who can only view: rows aren't links then. */
+  canLog: boolean;
   log: LogWithTireSet;
 }) {
   return (
-    <Link
+    <RowLink
+      enabled={canLog}
       href={`/vehicles/${vehicleId}/tires/pressures/${log.id}/edit`}
       className="block"
     >
@@ -189,7 +196,7 @@ function LatestPressureCard({
           </p>
         )}
       </Card>
-    </Link>
+    </RowLink>
   );
 }
 
@@ -243,9 +250,12 @@ function CornerReadout({
 
 function PressureLogRow({
   vehicleId,
+  canLog,
   log,
 }: {
   vehicleId: string;
+  /** False for someone who can only view: rows aren't links then. */
+  canLog: boolean;
   log: LogWithTireSet;
 }) {
   // Pick "the" reading per corner: prefer After when present (final state),
@@ -258,7 +268,8 @@ function PressureLogRow({
   const rearAvg = avgOf(rl, rr);
 
   return (
-    <Link
+    <RowLink
+      enabled={canLog}
       href={`/vehicles/${vehicleId}/tires/pressures/${log.id}/edit`}
       className="block"
     >
@@ -274,7 +285,7 @@ function PressureLogRow({
         </div>
         <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" />
       </Card>
-    </Link>
+    </RowLink>
   );
 }
 

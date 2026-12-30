@@ -1,3 +1,4 @@
+import { RowLink } from "@/components/row-link";
 import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { Bell, ChevronRight, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
@@ -103,21 +104,25 @@ export default async function RemindersPage({
           <Bell className="mx-auto mb-3 h-8 w-8 text-fg-muted" />
           <p className="mb-4 text-fg-secondary">No reminders set.</p>
           <div className="flex flex-col items-center gap-2">
-            <Link href={`/vehicles/${vehicle.id}/reminders/new`}>
-              <Button>
-                <Plus className="h-4 w-4" />
-                Add reminder
-              </Button>
-            </Link>
+            {canLog && (
+              <Link href={`/vehicles/${vehicle.id}/reminders/new`}>
+                <Button>
+                  <Plus className="h-4 w-4" />
+                  Add reminder
+                </Button>
+              </Link>
+            )}
             {/* Seed action — bound to vehicleId so the button just submits.
                 Idempotent: the action skips serviceTypes already present,
                 so re-clicking will never duplicate rows. */}
-            <form action={seedCommonReminders.bind(null, vehicle.id)}>
-              <Button type="submit" variant="ghost" size="sm">
-                <Sparkles className="h-4 w-4" />
-                Add common reminders
-              </Button>
-            </form>
+            {canLog && (
+              <form action={seedCommonReminders.bind(null, vehicle.id)}>
+                <Button type="submit" variant="ghost" size="sm">
+                  <Sparkles className="h-4 w-4" />
+                  Add common reminders
+                </Button>
+              </form>
+            )}
           </div>
         </Card>
       ) : (
@@ -127,7 +132,7 @@ export default async function RemindersPage({
               {active.map((c) => (
                 <ReminderRow
                   key={c.reminder.id}
-                  vehicleId={vehicle.id}
+                  vehicleId={vehicle.id} canLog={canLog}
                   computed={c}
                 />
               ))}
@@ -143,7 +148,7 @@ export default async function RemindersPage({
                 {paused.map((c) => (
                   <ReminderRow
                     key={c.reminder.id}
-                    vehicleId={vehicle.id}
+                    vehicleId={vehicle.id} canLog={canLog}
                     computed={c}
                     paused
                   />
@@ -163,10 +168,13 @@ export default async function RemindersPage({
 
 function ReminderRow({
   vehicleId,
+  canLog,
   computed,
   paused = false,
 }: {
   vehicleId: string;
+  /** False for someone who can only view: rows aren't links then. */
+  canLog: boolean;
   computed: ReminderComputed;
   paused?: boolean;
 }) {
@@ -174,7 +182,8 @@ function ReminderRow({
     computed;
 
   return (
-    <Link
+    <RowLink
+      enabled={canLog}
       href={`/vehicles/${vehicleId}/reminders/${reminder.id}/edit`}
       className="block"
     >
@@ -208,7 +217,7 @@ function ReminderRow({
         </div>
         <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" />
       </Card>
-    </Link>
+    </RowLink>
   );
 }
 

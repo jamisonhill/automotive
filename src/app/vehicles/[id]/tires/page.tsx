@@ -1,3 +1,4 @@
+import { RowLink } from "@/components/row-link";
 import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, Disc, Plus } from "lucide-react";
 import Link from "next/link";
@@ -125,7 +126,7 @@ export default async function TiresPage({
       </h2>
       {current ? (
         <CurrentTireSetCard
-          vehicleId={vehicle.id}
+          vehicleId={vehicle.id} canLog={canLog}
           set={current}
           currentMiles={currentMiles}
           latestPressure={latestPressure}
@@ -136,12 +137,14 @@ export default async function TiresPage({
         <Card className="py-8 text-center">
           <Disc className="mx-auto mb-3 h-8 w-8 text-fg-muted" />
           <p className="mb-4 text-fg-secondary">No tires on the car.</p>
-          <Link href={`/vehicles/${vehicle.id}/tires/new`}>
-            <Button>
-              <Plus className="h-4 w-4" />
-              Install tires
-            </Button>
-          </Link>
+          {canLog && (
+            <Link href={`/vehicles/${vehicle.id}/tires/new`}>
+              <Button>
+                <Plus className="h-4 w-4" />
+                Install tires
+              </Button>
+            </Link>
+          )}
         </Card>
       )}
 
@@ -153,7 +156,7 @@ export default async function TiresPage({
           </h2>
           <div className="space-y-2">
             {auxiliaryActive.map((s) => (
-              <TireSetRow key={s.id} vehicleId={vehicle.id} set={s} />
+              <TireSetRow key={s.id} vehicleId={vehicle.id} canLog={canLog} set={s} />
             ))}
           </div>
         </>
@@ -167,7 +170,7 @@ export default async function TiresPage({
           </h2>
           <div className="space-y-2">
             {removed.map((s) => (
-              <TireSetRow key={s.id} vehicleId={vehicle.id} set={s} />
+              <TireSetRow key={s.id} vehicleId={vehicle.id} canLog={canLog} set={s} />
             ))}
           </div>
         </>
@@ -182,6 +185,7 @@ export default async function TiresPage({
 
 function CurrentTireSetCard({
   vehicleId,
+  canLog,
   set,
   currentMiles,
   latestPressure,
@@ -189,6 +193,8 @@ function CurrentTireSetCard({
   treadProjection,
 }: {
   vehicleId: string;
+  /** False for someone who can only view: rows aren't links then. */
+  canLog: boolean;
   set: {
     id: string;
     brand: string;
@@ -223,7 +229,8 @@ function CurrentTireSetCard({
   // tires need replacing) then pressure (the routine check).
   return (
     <Card className="overflow-hidden">
-      <Link
+      <RowLink
+        enabled={canLog}
         href={`/vehicles/${vehicleId}/tires/${set.id}/edit`}
         className="block p-4 active:bg-bg-overlay"
       >
@@ -243,7 +250,7 @@ function CurrentTireSetCard({
             sub={formatDate(set.installedAt)}
           />
         </div>
-      </Link>
+      </RowLink>
       <TreadSummaryRow
         vehicleId={vehicleId}
         setId={set.id}
@@ -395,9 +402,12 @@ function PressureSummaryRow({
 
 function TireSetRow({
   vehicleId,
+  canLog,
   set,
 }: {
   vehicleId: string;
+  /** False for someone who can only view: rows aren't links then. */
+  canLog: boolean;
   set: {
     id: string;
     brand: string;
@@ -416,7 +426,8 @@ function TireSetRow({
       : null;
 
   return (
-    <Link
+    <RowLink
+      enabled={canLog}
       href={`/vehicles/${vehicleId}/tires/${set.id}/edit`}
       className="block"
     >
@@ -440,7 +451,7 @@ function TireSetRow({
         </div>
         <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" />
       </Card>
-    </Link>
+    </RowLink>
   );
 }
 

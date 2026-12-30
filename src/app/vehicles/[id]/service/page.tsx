@@ -1,3 +1,4 @@
+import { RowLink } from "@/components/row-link";
 import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, History, Plus, Receipt, Wrench } from "lucide-react";
 import Link from "next/link";
@@ -118,12 +119,14 @@ export default async function ServicePage({
         <Card className="py-10 text-center">
           <Wrench className="mx-auto mb-3 h-8 w-8 text-fg-muted" />
           <p className="mb-4 text-fg-secondary">No service entries yet.</p>
-          <Link href={`/vehicles/${vehicle.id}/service/new`}>
-            <Button>
-              <Plus className="h-4 w-4" />
-              Add service
-            </Button>
-          </Link>
+          {canLog && (
+            <Link href={`/vehicles/${vehicle.id}/service/new`}>
+              <Button>
+                <Plus className="h-4 w-4" />
+                Add service
+              </Button>
+            </Link>
+          )}
         </Card>
       ) : (
         <div className="space-y-4">
@@ -162,7 +165,8 @@ export default async function ServicePage({
                       </span>
                     </div>
                     {/* Body row — links to the edit page. */}
-                    <Link
+                    <RowLink
+                      enabled={canLog}
                       href={`/vehicles/${vehicle.id}/service/${e.id}/edit`}
                       className="flex items-center gap-3 px-3 pb-3 pt-1 active:bg-bg-overlay"
                     >
@@ -183,7 +187,7 @@ export default async function ServicePage({
                         )}
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" />
-                    </Link>
+                    </RowLink>
                   </Card>
                 );
               })}

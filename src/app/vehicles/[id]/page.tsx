@@ -105,16 +105,19 @@ export default async function VehicleDetailPage({
 
       {/* Section tiles — primary navigation */}
       <div className="space-y-2">
-        <SectionTile
-          href={`/vehicles/${vehicle.id}/baseline`}
-          icon={<AlertTriangle className="h-5 w-5 text-warning" />}
-          title="Baseline condition"
-          description={
-            hasBaseline
-              ? `Captured at ${vehicle.baseline?.mileageAtBaseline.toLocaleString()} mi`
-              : "Snapshot the car's condition as a starting point"
-          }
-        />
+        {/* Recording the baseline is the owner's; others would get "not found". */}
+        {isMine && (
+          <SectionTile
+            href={`/vehicles/${vehicle.id}/baseline`}
+            icon={<AlertTriangle className="h-5 w-5 text-warning" />}
+            title="Baseline condition"
+            description={
+              hasBaseline
+                ? `Captured at ${vehicle.baseline?.mileageAtBaseline.toLocaleString()} mi`
+                : "Snapshot the car's condition as a starting point"
+            }
+          />
+        )}
         <SectionTile
           href={`/vehicles/${vehicle.id}/fuel`}
           icon={<Fuel className="h-5 w-5 text-accent" />}

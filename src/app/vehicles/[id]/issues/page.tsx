@@ -1,3 +1,4 @@
+import { RowLink } from "@/components/row-link";
 import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { AlertCircle, ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
@@ -121,18 +122,21 @@ export default async function IssuesPage({
               ? `No ${activeFilter} issues.`
               : "No issues logged yet."}
           </p>
-          <Link href={`/vehicles/${vehicle.id}/issues/new`}>
-            <Button>
-              <Plus className="h-4 w-4" />
-              Log issue
-            </Button>
-          </Link>
+          {canLog && (
+            <Link href={`/vehicles/${vehicle.id}/issues/new`}>
+              <Button>
+                <Plus className="h-4 w-4" />
+                Log issue
+              </Button>
+            </Link>
+          )}
         </Card>
       ) : (
         <div className="space-y-2">
           {visible.map((issue) => (
-            <Link
+            <RowLink
               key={issue.id}
+              enabled={canLog}
               href={`/vehicles/${vehicle.id}/issues/${issue.id}/edit`}
               className="block"
             >
@@ -167,7 +171,7 @@ export default async function IssuesPage({
                 </div>
                 <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-fg-muted" />
               </Card>
-            </Link>
+            </RowLink>
           ))}
         </div>
       )}

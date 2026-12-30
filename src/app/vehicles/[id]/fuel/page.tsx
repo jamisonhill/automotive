@@ -1,3 +1,4 @@
+import { RowLink } from "@/components/row-link";
 import { accessibleVehicleWhere, loggableVehicleWhere } from "@/lib/access";
 import { ChevronRight, Fuel, Plus } from "lucide-react";
 import Link from "next/link";
@@ -147,12 +148,14 @@ export default async function FuelPage({
         <Card className="py-10 text-center">
           <Fuel className="mx-auto mb-3 h-8 w-8 text-fg-muted" />
           <p className="mb-4 text-fg-secondary">No fill-ups yet.</p>
-          <Link href={`/vehicles/${vehicle.id}/fuel/new`}>
-            <Button>
-              <Plus className="h-4 w-4" />
-              Add fill-up
-            </Button>
-          </Link>
+          {canLog && (
+            <Link href={`/vehicles/${vehicle.id}/fuel/new`}>
+              <Button>
+                <Plus className="h-4 w-4" />
+                Add fill-up
+              </Button>
+            </Link>
+          )}
         </Card>
       ) : (
         <div className="space-y-2">
@@ -160,8 +163,9 @@ export default async function FuelPage({
             Recent
           </h2>
           {entries.map((e) => (
-            <Link
+            <RowLink
               key={e.id}
+              enabled={canLog}
               href={`/vehicles/${vehicle.id}/fuel/${e.id}/edit`}
               className="block"
             >
@@ -196,7 +200,7 @@ export default async function FuelPage({
                 </div>
                 <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" />
               </Card>
-            </Link>
+            </RowLink>
           ))}
         </div>
       )}
