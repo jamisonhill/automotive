@@ -8,7 +8,8 @@ export type TimelineKind = (typeof TIMELINE_KINDS)[number];
 
 /** Narrow a timeline request. Everything is optional. */
 export interface TimelineOptions {
-  /** Only entries strictly older than this: how the app asks for the next page. */
+  /** Only entries at or before this instant: how the app asks for the next
+   *  page. The entry the last page ended on comes back again; skip it by id. */
   before?: Date;
   /** Only these kinds of entry. */
   kinds?: readonly TimelineKind[];

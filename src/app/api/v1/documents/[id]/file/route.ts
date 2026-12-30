@@ -1,7 +1,6 @@
 import { apiAuth } from "@/lib/api-auth";
 import { downloadName } from "@/lib/document-rules";
-import { DocumentError, documentErrorResponse, findDocument } from "@/lib/documents";
-import { storage } from "@/lib/storage";
+import { DocumentError, documentErrorResponse, findDocument, readDocumentFile } from "@/lib/documents";
 
 /**
  * GET /api/v1/documents/:id/file → the file itself. Only the vehicle's owner;
@@ -16,11 +15,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   if (auth instanceof Response) return auth;
   try {
     const document = await findDocument(auth.userId, (await params).id);
-    const stream = await storage("documents").getStream(document.storageKey);
-    return new Response(stream as unknown as ReadableStream, {
+    const bytes = await readDocumentFile(document.storageKey);
+    // Could go wrong: the row exists but the file is gone from storage.
+    if (!bytes) return new Response("Not found", { status: 404 });
+    return new Response(new Uint8Array(bytes), {
       headers: {
         "Content-Type": document.mimeType,
-        "Content-Length": String(document.bytes),
+        "Content-Length": String(bytes.length),
         "Content-Disposition": `attachment; filename="${downloadName(document.title, document.storageKey)}"`,
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-store",
@@ -28,8 +29,6 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     });
   } catch (error) {
     if (error instanceof DocumentError) return documentErrorResponse(error);
-    // Could go wrong: the row exists but the file is gone from storage.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Response("Not found", { status: 404 });
     throw error;
   }
 }

@@ -2,13 +2,13 @@ import { randomBytes } from "node:crypto";
 
 import type { z } from "zod";
 
-import { resolveVehicleAccess } from "@/lib/access";
 import {
   cleanDocumentTitle,
   DOCUMENT_KINDS,
   type DocumentKind,
   type documentUpdateSchema,
   MAX_DOCUMENT_BYTES,
+  MAX_DOCUMENT_BYTES_PER_ACCOUNT,
   MAX_DOCUMENTS_PER_VEHICLE,
   sniffDocumentType,
 } from "@/lib/document-rules";
@@ -34,7 +34,7 @@ import { storage } from "@/lib/storage";
 export class DocumentError extends Error {
   constructor(
     public status: 400 | 402 | 404 | 409,
-    public code: "not_found" | "pro_required" | "too_many" | "invalid",
+    public code: "not_found" | "pro_required" | "too_many" | "storage_full" | "invalid",
     message: string,
   ) {
     super(message);
@@ -50,14 +50,49 @@ export function documentErrorResponse(error: DocumentError): Response {
 
 const listed = { id: true, vehicleId: true, title: true, kind: true, mimeType: true, bytes: true, createdAt: true } as const;
 
-/** Only the vehicle's owner gets past this. Anyone else: "not found". */
-async function requireOwner(actorId: string, vehicleId: string): Promise<void> {
-  const access = await resolveVehicleAccess(actorId, vehicleId);
-  if (access?.role !== "owner") throw new DocumentError(404, "not_found", "Not found.");
+/**
+ * Only the vehicle's owner gets past this. Anyone else: "not found".
+ *
+ * Asked of the vehicle row itself, not the sharing rules: a household owner or
+ * anyone the car is shared with is NOT its owner here. An archived (removed)
+ * vehicle still counts, so its papers can still be read and deleted.
+ */
+async function requireOwner(actorId: string, vehicleId: string): Promise<{ isActive: boolean }> {
+  const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, userId: actorId }, select: { isActive: true } });
+  if (!vehicle) throw new DocumentError(404, "not_found", "Not found.");
+  return vehicle;
+}
+
+const tooMany = () =>
+  new DocumentError(409, "too_many", `A vehicle can hold ${MAX_DOCUMENTS_PER_VEHICLE} documents. Delete one to add another.`);
+const storageFull = () =>
+  new DocumentError(409, "storage_full", "Your documents have reached the 1 GB limit. Delete some to add more.");
+
+/** How many bytes of documents this person keeps, over all their vehicles. */
+async function bytesStored(db: Pick<typeof prisma, "vehicleDocument">, ownerId: string): Promise<number> {
+  const total = await db.vehicleDocument.aggregate({ where: { vehicle: { userId: ownerId } }, _sum: { bytes: true } });
+  return total._sum.bytes ?? 0;
+}
+
+/**
+ * May this person add a document to this vehicle right now? Throws if not.
+ *
+ * The upload route calls this BEFORE reading the request's body, so someone
+ * with no right to upload can't make the server hold 20 MB for them first.
+ */
+export async function assertCanAddDocument(actorId: string, vehicleId: string): Promise<void> {
+  const vehicle = await requireOwner(actorId, vehicleId);
+  // A removed vehicle keeps its papers but takes no new ones.
+  if (!vehicle.isActive) throw new DocumentError(404, "not_found", "Not found.");
+  if ((await getEffectivePlan(actorId)) !== "pro") {
+    throw new DocumentError(402, "pro_required", "Storing documents is part of Domelight Pro.");
+  }
+  if ((await prisma.vehicleDocument.count({ where: { vehicleId } })) >= MAX_DOCUMENTS_PER_VEHICLE) throw tooMany();
+  if ((await bytesStored(prisma, actorId)) >= MAX_DOCUMENT_BYTES_PER_ACCOUNT) throw storageFull();
 }
 
 export async function listDocuments(actorId: string, vehicleId: string) {
-  await requireOwner(actorId, vehicleId);
+  const vehicle = await requireOwner(actorId, vehicleId);
   const documents = await prisma.vehicleDocument.findMany({
     where: { vehicleId },
     orderBy: { createdAt: "desc" },
@@ -66,7 +101,7 @@ export async function listDocuments(actorId: string, vehicleId: string) {
   return {
     documents,
     // So the app can explain itself before the person picks a file.
-    canAdd: (await getEffectivePlan(actorId)) === "pro",
+    canAdd: vehicle.isActive && (await getEffectivePlan(actorId)) === "pro",
     limit: MAX_DOCUMENTS_PER_VEHICLE,
     maxBytes: MAX_DOCUMENT_BYTES,
   };
@@ -80,17 +115,7 @@ export async function createDocument(params: {
   kind?: string;
 }) {
   const { actorId, vehicleId, file } = params;
-  await requireOwner(actorId, vehicleId);
-
-  if ((await getEffectivePlan(actorId)) !== "pro") {
-    throw new DocumentError(402, "pro_required", "Storing documents is part of Domelight Pro.");
-  }
-  const tooMany = new DocumentError(
-    409,
-    "too_many",
-    `A vehicle can hold ${MAX_DOCUMENTS_PER_VEHICLE} documents. Delete one to add another.`,
-  );
-  if ((await prisma.vehicleDocument.count({ where: { vehicleId } })) >= MAX_DOCUMENTS_PER_VEHICLE) throw tooMany;
+  await assertCanAddDocument(actorId, vehicleId);
 
   // Checked before reading the bytes into memory a second time.
   if (file.size > MAX_DOCUMENT_BYTES) {
@@ -118,7 +143,8 @@ export async function createDocument(params: {
     return await prisma.$transaction(async (tx) => {
       // Counted again with the insert, so two uploads at once can't both
       // squeeze past the limit.
-      if ((await tx.vehicleDocument.count({ where: { vehicleId } })) >= MAX_DOCUMENTS_PER_VEHICLE) throw tooMany;
+      if ((await tx.vehicleDocument.count({ where: { vehicleId } })) >= MAX_DOCUMENTS_PER_VEHICLE) throw tooMany();
+      if ((await bytesStored(tx, actorId)) + buffer.length > MAX_DOCUMENT_BYTES_PER_ACCOUNT) throw storageFull();
       return tx.vehicleDocument.create({
         data: { vehicleId, title, kind, storageKey, mimeType: type.mimeType, bytes: buffer.length, createdByUserId: actorId },
         select: listed,
@@ -150,4 +176,22 @@ export async function deleteDocument(actorId: string, documentId: string): Promi
   // The row first: a file with no row is tidier than a row with no file.
   await prisma.vehicleDocument.delete({ where: { id: documentId } });
   await storage("documents").delete(document.storageKey);
+}
+
+/**
+ * Read a stored document whole (at most 20 MB). Read up front, not streamed
+ * to the client, so a file that has gone missing is a clean "not found" and
+ * never a reply that promises bytes and then breaks off.
+ * @returns null when the file isn't in storage.
+ */
+export async function readDocumentFile(storageKey: string): Promise<Buffer | null> {
+  try {
+    const stream = await storage("documents").getStream(storageKey);
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+    return Buffer.concat(chunks);
+  } catch (error) {
+    console.error("[documents] a stored file could not be read:", error);
+    return null;
+  }
 }

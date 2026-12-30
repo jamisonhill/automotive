@@ -1,4 +1,5 @@
 import { apiAuth } from "@/lib/api-auth";
+import { refuseCrossSite } from "@/lib/request-guards";
 import { documentUpdateSchema } from "@/lib/document-rules";
 import {
   deleteDocument,
@@ -16,6 +17,8 @@ import {
 type Context = { params: Promise<{ id: string }> };
 
 export async function PATCH(req: Request, { params }: Context): Promise<Response> {
+  const crossSite = refuseCrossSite(req);
+  if (crossSite) return crossSite;
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
   const parsed = documentUpdateSchema.safeParse(await req.json().catch(() => null));
@@ -33,7 +36,9 @@ export async function PATCH(req: Request, { params }: Context): Promise<Response
   }
 }
 
-export async function DELETE(_req: Request, { params }: Context): Promise<Response> {
+export async function DELETE(req: Request, { params }: Context): Promise<Response> {
+  const crossSite = refuseCrossSite(req);
+  if (crossSite) return crossSite;
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
   try {

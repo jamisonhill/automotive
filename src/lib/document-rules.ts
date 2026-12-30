@@ -9,6 +9,8 @@ import { z } from "zod";
 
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024; // 20 MB a file
 export const MAX_DOCUMENTS_PER_VEHICLE = 25;
+/** Across all of one person's vehicles: 1 GB. Keeps one account from filling the disk. */
+export const MAX_DOCUMENT_BYTES_PER_ACCOUNT = 1024 * 1024 * 1024;
 export const MAX_DOCUMENT_TITLE = 80;
 /** The whole request: the file plus 1 MB of room for the form's other fields. */
 export const MAX_DOCUMENT_REQUEST_BYTES = MAX_DOCUMENT_BYTES + 1024 * 1024;

@@ -95,7 +95,7 @@ async function main() {
   result = await email({ newEmail: other.email, password: PASSWORD });
   check("an address someone else has answers ok, the same as any other", result.status === 200 && result.body.ok === true, show(result));
   let me = (await call("GET", "/api/v1/me", { token: ann.token })).body;
-  check("but nothing is pending, and no link was sent there", me.pendingEmail === null && linkFor(other.email) === null && mailedTo(other.email, "Someone tried"), JSON.stringify(me));
+  check("it even shows as pending, but no link was sent there, so it can never complete", me.pendingEmail === other.email && linkFor(other.email) === null && mailedTo(other.email, "Someone tried"), JSON.stringify(me));
 
   result = await email({ newEmail: ` ${newEmail.toUpperCase()} `, password: PASSWORD });
   me = (await call("GET", "/api/v1/me", { token: ann.token })).body;
@@ -147,6 +147,34 @@ async function main() {
   check("the old password no longer signs in", (await call("POST", "/api/v1/auth/login", { body: { email: bob.email, password: PASSWORD } })).status === 401);
   check("the new one does", (await call("POST", "/api/v1/auth/login", { body: { email: bob.email, password: NEW_PASSWORD } })).status === 200);
   check("the account is told", mailedTo(bob.email, "password was changed"));
+
+  // Someone who knows the password starts an email change; the owner changes
+  // the password. The change must die with it.
+  // (Sign-up allows ten an hour from one address, so earlier accounts are reused.)
+  const victim = other;
+  const thief = unique("thief");
+  await call("POST", "/api/v1/account/email", { token: victim.token, body: { newEmail: thief, password: PASSWORD } });
+  const stolenLink = linkFor(thief);
+  result = await call("POST", "/api/v1/account/password", { token: victim.token, body: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD } });
+  if (!result.body.accessToken) throw new Error(`victim password change: ${show(result)}`);
+  const after = (await call("GET", "/api/v1/me", { token: result.body.accessToken })).body;
+  const used = await call("POST", "/api/v1/auth/verify-email/confirm", { body: { token: decodeURIComponent(stolenLink) } });
+  check("changing the password cancels a waiting email change", stolenLink && after.pendingEmail === null && used.status === 400 && after.email === victim.email, `${show(used)} ${JSON.stringify(after)}`);
+  // The same through Forgot Password.
+  // Ann's account moved to `newEmail` above.
+  const victim2 = { ...ann, email: newEmail };
+  const thief2 = unique("thief2");
+  await call("POST", "/api/v1/account/email", { token: victim2.token, body: { newEmail: thief2, password: PASSWORD } });
+  const stolenLink2 = linkFor(thief2);
+  await call("POST", "/api/v1/auth/password-reset/request", { body: { email: victim2.email } });
+  const resetToken = /reset\?token=([A-Za-z0-9_%-]+)/.exec(readFileSync(SERVER_LOG, "utf8").split("[email:console] → ").filter((part) => part.startsWith(victim2.email)).pop() ?? "")?.[1];
+  result = await call("POST", "/api/v1/auth/password-reset/confirm", { body: { token: decodeURIComponent(resetToken ?? ""), password: NEW_PASSWORD } });
+  const used2 = await call("POST", "/api/v1/auth/verify-email/confirm", { body: { token: decodeURIComponent(stolenLink2) } });
+  check("so does resetting it", result.status === 200 && used2.status === 400, `${show(result)} ${show(used2)}`);
+  result = await fetch(`${API}/api/v1/account/password`, { method: "POST", headers: { "sec-fetch-site": "cross-site", "content-type": "text/plain" }, body: "{}" });
+  check("a browser request from another site is refused before anything else", result.status === 403);
+  result = await fetch(`${API}/api/v1/account/email`, { method: "POST", headers: { "sec-fetch-site": "same-site", "content-type": "application/json" }, body: "{}" });
+  check("including from another site under the same domain", result.status === 403);
 
   // -------------------------------------------------------------- documents
   console.log("\n# documents");
@@ -203,6 +231,16 @@ async function main() {
   result = await upload(owner, car, PDF, "one-too-many.pdf");
   check("the 26th is refused", result.status === 409 && result.body.code === "too_many", show(result));
   database.prepare("DELETE FROM VehicleDocument WHERE id LIKE 'filler-%'").run();
+  // The account-wide limit, also faked in the database: one row claiming 1 GB.
+  const otherCar = await addVehicle(owner, "Second Paper Car");
+  insert.run("filler-big", otherCar, "filler-big.pdf");
+  database.prepare("UPDATE VehicleDocument SET bytes = ? WHERE id = 'filler-big'").run(1024 * 1024 * 1024);
+  result = await upload(owner, car, PDF, "no-room.pdf");
+  check("past 1 GB across the account is refused", result.status === 409 && result.body.code === "storage_full", show(result));
+  database.prepare("DELETE FROM VehicleDocument WHERE id = 'filler-big'").run();
+  // Refusals come before the body is read: a huge upload to someone else's car is a quick 404.
+  result = await upload(member, car, Buffer.concat([PDF, Buffer.alloc(30 * 1024 * 1024)]), "huge.pdf");
+  check("someone else's car answers 404 without reading 30 MB", result.status === 404, show(result));
 
   // Pro ends: keep, read and delete, but not add.
   makePro(owner, false);
@@ -229,6 +267,19 @@ async function main() {
   check("deleting the account deletes its documents from disk", result.status === 200 && stored().length === before - 1, `${show(result)} ${before} -> ${stored().length}`);
   check("the folder exists only under the scratch data dir", existsSync(path.join(SCRATCH_DATA_DIR, "documents")));
 
+  // A removed (archived) vehicle keeps its papers, readable and deletable.
+  const keeper = { ...bob, token: fresh.accessToken };
+  makePro(keeper);
+  const oldCar = await addVehicle(keeper, "Sold Car");
+  const kept = (await upload(keeper, oldCar, PDF, "bill of sale.pdf")).body.document.id;
+  await call("DELETE", `/api/v1/vehicles/${oldCar}`, { token: keeper.token });
+  result = await docs(keeper, oldCar);
+  check("a removed vehicle's documents can still be listed and downloaded", result.status === 200 && result.body.documents.length === 1 && result.body.canAdd === false && (await file(keeper, kept)).status === 200, show(result));
+  check("but not added to", (await upload(keeper, oldCar, PDF, "late.pdf")).status === 404);
+  // A row whose file has gone missing is a clean 404.
+  database.prepare("UPDATE VehicleDocument SET storageKey = 'missing-file.pdf' WHERE id = ?").run(kept);
+  check("a document whose file is missing is 404, not a broken download", (await file(keeper, kept)).status === 404);
+
   // ---------------------------------------------------------------- timeline
   console.log("\n# timeline paging");
   const driver = await signUp("driver");
@@ -250,7 +301,8 @@ async function main() {
   let guard = 0;
   while (result.body.hasMore && guard++ < 10) {
     result = await page(`?limit=5&before=${encodeURIComponent(all.at(-1).at)}`);
-    all.push(...result.body.items);
+    // A page starts with the entry the last one ended on; skip what we have.
+    all.push(...result.body.items.filter((item) => !all.some((known) => known.id === item.id)));
   }
   check("paging reaches all 15 entries, none twice, newest first", all.length === 15 && new Set(all.map((item) => item.id)).size === 15 && all.every((item, i) => i === 0 || Date.parse(all[i - 1].at) >= Date.parse(item.at)), `${all.length}`);
   check("the last page says there is no more", result.body.hasMore === false);

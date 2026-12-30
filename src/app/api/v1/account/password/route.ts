@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { apiAuth } from "@/lib/api-auth";
 import { changePassword } from "@/lib/auth/account-changes";
-import { rateLimit } from "@/lib/rate-limit";
+import { passwordCheckLimit, refuseCrossSite } from "@/lib/request-guards";
 import { passwordField } from "@/lib/validators";
 
 /**
@@ -18,24 +18,19 @@ import { passwordField } from "@/lib/validators";
  *   200 { ok: true, accessToken, refreshToken }
  *   400 { ok: false, code: "invalid", message }   new password breaks the rules
  *   403 { ok: false, code: "wrong_password", message }
- *   429 with Retry-After — 10 attempts per 15 minutes per account
+ *   403 { ok: false, message } — a browser request from another website
+ *   429 with Retry-After — 10 password checks per 15 minutes per account,
+ *       shared with the email route
  */
 const schema = z
   .object({ currentPassword: z.string().min(1).max(1000), newPassword: passwordField })
   .strict();
 
 export async function POST(req: Request): Promise<Response> {
+  const crossSite = refuseCrossSite(req);
+  if (crossSite) return crossSite;
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
-
-  // This checks a password, so it must not become a place to guess one.
-  const limit = rateLimit(`account:password:${auth.userId}`, 10, 15 * 60 * 1000);
-  if (!limit.ok) {
-    return Response.json(
-      { ok: false, message: "Too many attempts. Try again later." },
-      { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } },
-    );
-  }
 
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
@@ -45,6 +40,11 @@ export async function POST(req: Request): Promise<Response> {
       { status: 400 },
     );
   }
+
+  // This checks a password, so it must not become a place to guess one.
+  // Counted after the form is known to be valid, so junk can't use it up.
+  const tooMany = passwordCheckLimit(auth.userId);
+  if (tooMany) return tooMany;
 
   const result = await changePassword(auth.userId, parsed.data.currentPassword, parsed.data.newPassword);
   if (!result.ok) return Response.json(result, { status: 403 });

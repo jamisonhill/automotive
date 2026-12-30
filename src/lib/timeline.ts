@@ -61,7 +61,10 @@ export async function buildTimelinePage(
   if (vehicleIds.length === 0) return { items: [], hasMore: false };
 
   const wanted = options.serviceType ? ["service"] : (options.kinds ?? TIMELINE_KINDS);
-  const older = options.before ? { lt: options.before } : undefined;
+  // "At or before", not "before": several entries can share one instant (two
+  // services logged for the same day), and a strict cut would lose the ones
+  // that didn't fit on the previous page. The app drops the repeats by id.
+  const older = options.before ? { lte: options.before } : undefined;
   // One more than asked for from each source: if the merged list is longer
   // than `limit`, something older exists.
   const take = limit + 1;

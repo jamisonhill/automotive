@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -10,24 +10,24 @@ import { Card } from "@/components/ui/card";
 /*
  * /verify-email?token=… — the page the verification email links to.
  *
- * On load it POSTs the token to the public confirm endpoint, which consumes it
- * and marks the address verified. A dedicated POST (not a bare GET side effect)
- * keeps link-prefetchers and email scanners from silently consuming the token.
+ * Pressing its button POSTs the token to the public confirm endpoint, which
+ * consumes it and verifies the address (or, for an email change, moves the
+ * account to it). Nothing is sent on load, so link-prefetchers, email scanners
+ * and a curious click can't use the token up or change anything.
  *
  * Client component; useSearchParams needs a Suspense boundary (Next 16).
  */
 function VerifyInner() {
   const params = useSearchParams();
   const token = params.get("token") ?? "";
-  const [state, setState] = useState<"working" | "done" | "error">("working");
-  const [message, setMessage] = useState("");
+  // Nothing happens until the button is pressed. An address can now be moved
+  // onto an account by this link, and mail scanners (and people) open links
+  // just to look.
+  const [state, setState] = useState<"ready" | "working" | "done" | "error">(token ? "ready" : "error");
+  const [message, setMessage] = useState(token ? "" : "This verification link is missing its code.");
 
-  useEffect(() => {
-    if (!token) {
-      setState("error");
-      setMessage("This verification link is missing its code.");
-      return;
-    }
+  function confirm() {
+    setState("working");
     fetch("/api/v1/auth/verify-email/confirm", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -46,7 +46,7 @@ function VerifyInner() {
         setState("error");
         setMessage("Network error. Please try again.");
       });
-  }, [token]);
+  }
 
   return (
     <main className="mx-auto max-w-sm px-4 py-12">
@@ -56,12 +56,24 @@ function VerifyInner() {
       </div>
 
       <Card className="p-6">
-        {state === "working" ? (
-          <p className="text-sm text-fg-secondary">Verifying your email…</p>
+        {state === "ready" ? (
+          <div className="space-y-4">
+            <p className="text-sm text-fg-primary">
+              Confirm that this email address is yours and should be used for your Domelight account.
+            </p>
+            <Button size="lg" onClick={confirm}>
+              Confirm email address
+            </Button>
+            <p className="text-xs text-fg-secondary">
+              If you didn&apos;t ask for this, close this page. Nothing will change.
+            </p>
+          </div>
+        ) : state === "working" ? (
+          <p className="text-sm text-fg-secondary" role="status">Confirming…</p>
         ) : state === "done" ? (
           <div className="space-y-4">
             <p className="text-sm text-fg-primary">
-              Your email is verified. You&apos;re all set.
+              Your email address is confirmed. You&apos;re all set.
             </p>
             <Link href="/login">
               <Button size="lg">Continue to sign in</Button>

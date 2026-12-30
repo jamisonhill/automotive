@@ -8,7 +8,8 @@ import { timelineQuery } from "@/lib/timeline-query";
  * a time. Auth: Bearer or cookie; any access level can read.
  *
  * Query (all optional):
- *   before       ISO date: only entries older than this (the next page)
+ *   before       ISO date: only entries at or before this (the next page;
+ *                entries already shown at that instant repeat, so skip by id)
  *   limit        1–200, default 100
  *   kinds        comma list of fuel, service, issue
  *   serviceType  a service catalog id, e.g. oil_change

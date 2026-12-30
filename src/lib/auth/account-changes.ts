@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
 import { verifyUserPassword } from "@/lib/account";
@@ -27,7 +28,7 @@ function publicBase(): string {
 
 export type EmailChangeResult =
   | { ok: true }
-  | { ok: false; code: "wrong_password" | "same_email"; message: string };
+  | { ok: false; code: "wrong_password" | "same_email" | "notice_failed"; message: string };
 
 /**
  * Start changing the account's email to `newEmail` (already trimmed and
@@ -53,8 +54,36 @@ export async function requestEmailChange(
     return { ok: false, code: "same_email", message: "That's already your email address." };
   }
 
+  // The current address is told FIRST, and nothing starts unless that notice
+  // went out: it is the only warning the owner gets if this isn't them.
+  try {
+    await sendEmail({
+      to: user.email,
+      subject: "A change to your Domelight email was requested",
+      text: [
+        `Someone signed in to your Domelight account asked to change its email address to ${newEmail}.`,
+        "",
+        "Nothing changes until that new address is confirmed.",
+        "If this WASN'T you, change your password now (Settings, then Password). That cancels this request and signs out every other device.",
+      ].join("\n"),
+    });
+  } catch (error) {
+    // Could go wrong: the mail service is down or refusing us.
+    console.error("[account] could not send the email-change notice:", error);
+    return { ok: false, code: "notice_failed", message: "We couldn't send email just now. Try again in a few minutes." };
+  }
+
   const taken = await prisma.user.findUnique({ where: { email: newEmail }, select: { id: true } });
   if (taken) {
+    // Looks exactly like a real pending change from the outside (GET /me shows
+    // the address as pending), but no link exists, so it can never complete.
+    await prisma.$transaction([
+      prisma.emailVerificationToken.updateMany({
+        where: { userId, usedAt: null, email: { not: user.email } },
+        data: { usedAt: new Date() },
+      }),
+      prisma.user.update({ where: { id: userId }, data: { pendingEmail: newEmail } }),
+    ]);
     await sendEmail({
       to: newEmail,
       subject: "Someone tried to use this email for Domelight",
@@ -93,30 +122,28 @@ export async function requestEmailChange(
       "If you didn't ask for this, ignore this email.",
     ].join("\n"),
   });
-  await sendEmail({
-    to: user.email,
-    subject: "A change to your Domelight email was requested",
-    text: [
-      `Someone signed in to your Domelight account asked to change its email address to ${newEmail}.`,
-      "",
-      "Nothing changes until that new address is confirmed.",
-      "If this WASN'T you, change your password now (Settings, then Password), which also signs out every other device.",
-    ].join("\n"),
-  });
   return { ok: true };
+}
+
+/**
+ * The writes that cancel a pending email change, for use inside a transaction.
+ * A password change or reset runs these too: someone who learned the old
+ * password may have started a change, and "change your password" has to be
+ * enough to stop it.
+ */
+export async function dropPendingEmailChange(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  const user = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
+  if (!user) return;
+  await tx.emailVerificationToken.updateMany({
+    where: { userId, usedAt: null, email: { not: user.email } },
+    data: { usedAt: new Date() },
+  });
+  await tx.user.update({ where: { id: userId }, data: { pendingEmail: null } });
 }
 
 /** Give up on a pending change. Its link stops working. */
 export async function cancelEmailChange(userId: string): Promise<void> {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
-  if (!user) return;
-  await prisma.$transaction([
-    prisma.emailVerificationToken.updateMany({
-      where: { userId, usedAt: null, email: { not: user.email } },
-      data: { usedAt: new Date() },
-    }),
-    prisma.user.update({ where: { id: userId }, data: { pendingEmail: null } }),
-  ]);
+  await prisma.$transaction((tx) => dropPendingEmailChange(tx, userId));
 }
 
 /**
@@ -194,6 +221,7 @@ export async function changePassword(
     });
     await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
     await tx.refreshToken.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    await dropPendingEmailChange(tx, userId);
     return updated;
   });
 

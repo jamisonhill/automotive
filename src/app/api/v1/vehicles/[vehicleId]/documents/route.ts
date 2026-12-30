@@ -1,6 +1,7 @@
 import { apiAuth } from "@/lib/api-auth";
 import { MAX_DOCUMENT_REQUEST_BYTES } from "@/lib/document-rules";
 import {
+  assertCanAddDocument,
   createDocument,
   DocumentError,
   documentErrorResponse,
@@ -8,6 +9,7 @@ import {
 } from "@/lib/documents";
 import { readUploadForm, UploadError, uploadErrorResponse } from "@/lib/photos";
 import { rateLimit } from "@/lib/rate-limit";
+import { refuseCrossSite } from "@/lib/request-guards";
 
 /**
  * GET  /api/v1/vehicles/:vehicleId/documents → the vehicle's documents
@@ -21,7 +23,7 @@ import { rateLimit } from "@/lib/rate-limit";
  * POST → { ok: true, document }
  *   400 invalid_upload | unsupported_type (PDF, JPEG, PNG, HEIC only)
  *   402 pro_required
- *   409 too_many (25 a vehicle)
+ *   409 too_many (25 a vehicle) | storage_full (1 GB an account)
  *   413 file_too_large (20 MB)
  *   429 more than 30 uploads in an hour
  */
@@ -39,6 +41,8 @@ export async function GET(_req: Request, { params }: Context): Promise<Response>
 }
 
 export async function POST(req: Request, { params }: Context): Promise<Response> {
+  const crossSite = refuseCrossSite(req);
+  if (crossSite) return crossSite;
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
 
@@ -51,7 +55,11 @@ export async function POST(req: Request, { params }: Context): Promise<Response>
     );
   }
 
+  const vehicleId = (await params).vehicleId;
   try {
+    // Before a single byte of the file is read: is this theirs, do they have
+    // Pro, is there room?
+    await assertCanAddDocument(auth.userId, vehicleId);
     const form = await readUploadForm(req, MAX_DOCUMENT_REQUEST_BYTES);
     const file = form.get("file");
     if (!(file instanceof File) || file.size === 0) {
@@ -63,7 +71,7 @@ export async function POST(req: Request, { params }: Context): Promise<Response>
     };
     const document = await createDocument({
       actorId: auth.userId,
-      vehicleId: (await params).vehicleId,
+      vehicleId,
       file,
       title: text("title"),
       kind: text("kind"),

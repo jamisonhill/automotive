@@ -1,3 +1,4 @@
+import { dropPendingEmailChange } from "@/lib/auth/account-changes";
 import bcrypt from "bcryptjs";
 
 import { prisma } from "@/lib/db";
@@ -185,6 +186,10 @@ export async function confirmPasswordReset(
       where: { userId: token.userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+
+    // And cancel any email change that was waiting: whoever knew the old
+    // password could have started one, and must not be able to finish it.
+    await dropPendingEmailChange(tx, token.userId);
 
     return user;
   });
