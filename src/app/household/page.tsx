@@ -49,10 +49,20 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
 }
 
 /** A labeled checkbox row with a tap target of at least 44 points. */
-function CheckRow({ label, detail, checked, disabled, onChange }: { label: string; detail?: string; checked: boolean; disabled?: boolean; onChange: (next: boolean) => void }) {
+function CheckRow({ label, detail, checked, stamp = 0, disabled, onChange }: { label: string; detail?: string; checked: boolean; stamp?: number; disabled?: boolean; onChange: (next: boolean) => void }) {
+  // The box flips the moment it is tapped, then follows the server: `stamp`
+  // changes on every reload, so a change the server refused flips back.
+  const [shown, setShown] = useState(checked);
+  useEffect(() => setShown(checked), [checked, stamp]);
   return (
     <label className="flex min-h-11 cursor-pointer items-center gap-3 py-2 text-sm text-fg-primary">
-      <input type="checkbox" className="h-5 w-5 shrink-0 accent-accent" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" className="h-5 w-5 shrink-0 accent-accent" checked={shown}
+        disabled={disabled}
+        onChange={(event) => {
+          setShown(event.target.checked);
+          onChange(event.target.checked);
+        }}
+      />
       <span className="min-w-0 break-words">
         {label}
         {detail && <span className="block text-xs text-fg-secondary">{detail}</span>}
@@ -66,6 +76,8 @@ export default function HouseholdPage() {
   const [myId, setMyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Counts reloads, so each checkbox can fall back to what the server holds.
+  const [stamp, setStamp] = useState(0);
   // Starting a household.
   const [name, setName] = useState("");
   const [toShare, setToShare] = useState<string[]>([]);
@@ -85,6 +97,7 @@ export default function HouseholdPage() {
     if (households.ok) setOverview(households.data as unknown as Overview);
     else setError("Your household couldn't be loaded. Please try again.");
     if (me.ok) setMyId(String(me.data.id));
+    setStamp((count) => count + 1);
   }, []);
 
   useEffect(() => {
@@ -141,7 +154,7 @@ export default function HouseholdPage() {
   const isOwner = household != null && household.ownerUserId === myId;
 
   return (
-    <main className="mx-auto max-w-md px-4 py-4">
+    <main className="mx-auto max-w-md px-4 pb-24 pt-4">
       <PageHeader title="Household" subtitle="Share vehicles with the people you live with" backHref="/account" />
 
       {error && (
@@ -161,8 +174,8 @@ export default function HouseholdPage() {
           <SectionHeading>Start a household</SectionHeading>
           <Card className="space-y-3 p-4">
             <p className="text-sm text-fg-secondary">
-              Starting a household and inviting people is part of Domelight Pro. One person&apos;s Pro covers
-              everyone in it. Joining someone else&apos;s household is free.
+              Anyone can start a household. Inviting people to it is part of Domelight Pro, and one person&apos;s
+              Pro covers everyone in it. Joining someone else&apos;s household is free.
             </p>
             <label className="block text-sm text-fg-primary">
               Name
@@ -272,13 +285,13 @@ export default function HouseholdPage() {
                 key={vehicle.id}
                 label={vehicle.name}
                 checked={vehicle.isShared}
+                stamp={stamp}
                 disabled={busy}
                 onChange={(on) => change("PUT", `/api/v1/vehicles/${vehicle.id}/sharing`, { shared: on })}
               />
             ))}
             <p className="mt-2 text-xs text-fg-secondary">
-              Everyone in {household.name} can see the vehicles you check, with their history. The rest stay private,
-              and so do new ones until you share them. A vehicle&apos;s documents are never shared.
+              {`Everyone in ${household.name} can see the vehicles you check, with their history. The rest stay private, and so do new ones until you share them. A vehicle's documents are never shared.`}
             </p>
           </Card>
 
@@ -292,6 +305,7 @@ export default function HouseholdPage() {
                     label={vehicle.name}
                     detail={vehicle.ownerName}
                     checked={!vehicle.isHidden}
+                    stamp={stamp}
                     disabled={busy}
                     onChange={(on) => change("PUT", `/api/v1/vehicles/${vehicle.id}/hidden`, { hidden: !on })}
                   />
