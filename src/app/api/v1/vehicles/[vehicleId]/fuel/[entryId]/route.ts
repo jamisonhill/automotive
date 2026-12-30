@@ -43,6 +43,8 @@ export async function GET(_req: Request, { params }: RouteContext): Promise<Resp
       missedFill: entry.missedFill,
       notes: entry.notes,
       tripMpg: entry.tripMpg,
+      // Where it was bought (work vehicles), or null.
+      state: entry.state,
     },
   });
 }
@@ -74,7 +76,7 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
 
   const body = await parseJsonBody(req, fuelUpdateBodySchema);
   if (body instanceof Response) return body;
-  const { confirmOdometer, ...input } = body;
+  const { confirmOdometer, state, ...input } = body;
 
   // Look the row up before anything else so a bad id is a clean 404.
   const original = await prisma.fuelEntry.findFirst({ where: { id: entryId, vehicleId } });
@@ -94,6 +96,11 @@ export async function PATCH(req: Request, { params }: RouteContext): Promise<Res
   }
 
   await saveFuelEntryEdit(vehicleId, entryId, input);
+  // Where it was bought. Left alone when the request doesn't mention it (older
+  // app builds); null clears it. Work vehicles only.
+  if (state !== undefined && access.vehicle.isWorkVehicle) {
+    await prisma.fuelEntry.update({ where: { id: entryId }, data: { state } });
+  }
 
   return Response.json({ ok: true });
 }

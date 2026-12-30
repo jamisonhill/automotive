@@ -67,6 +67,9 @@ export async function GET(): Promise<Response> {
       // What the caller may do with it, and whose it is when it isn't theirs.
       role: roleOnVehicle(v, auth.userId),
       sharedBy: v.userId === auth.userId ? null : personName(v.user),
+      // Used for work (trip log and the rest), and its unit number if it has one.
+      isWorkVehicle: v.isWorkVehicle,
+      unitNumber: v.unitNumber,
     };
   });
 

@@ -20,7 +20,7 @@ import type { ZipEntry } from "@/lib/zip";
  *   domelight-export/
  *     README.txt                      what each file is
  *     data.json                       every record, with ids to cross-reference
- *     csv/<vehicle>/<dataset>.csv     the same six CSVs the per-vehicle export gives
+ *     csv/<vehicle>/<dataset>.csv     the same CSVs the per-vehicle export gives
  *     photos/<file>                   every stored photo
  *     receipts/<file>                 every stored receipt
  *     documents/<file>                every document kept with a vehicle
@@ -112,6 +112,8 @@ async function loadOwnedVehicles(userId: string) {
       tirePressureLogs: { orderBy: { recordedAt: "asc" } },
       photos: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
       documents: { orderBy: { createdAt: "asc" } },
+      trips: { orderBy: { startedAt: "asc" } },
+      defEntries: { orderBy: { filledAt: "asc" } },
     },
   });
 }
@@ -164,6 +166,8 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
     tirePressureLogs,
     photos,
     documents,
+    trips,
+    defEntries,
     ...vehicleFields
   } = vehicle;
 
@@ -215,6 +219,10 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
         file: fileReference("photos", storageKey),
       }),
     ),
+    /** Trips logged for a work vehicle. Dropped: the phone's retry token and who logged it. */
+    trips: trips.map(({ clientId: _clientId, createdByUserId: _createdByUserId, ...trip }) => trip),
+    /** Diesel exhaust fluid bought for a work vehicle. */
+    defEntries: defEntries.map(({ createdByUserId: _createdByUserId, ...entry }) => entry),
     /** Warranty papers, receipts, manuals and the like. */
     documents: documents.map(({ storageKey, createdByUserId: _createdByUserId, ...document }) => ({
       ...document,
@@ -269,7 +277,7 @@ function buildReadme(params: {
     "    log's tireSetId is the id of a tire set. Fields ending in \"File\" (and",
     "    a photo's \"file\") are paths to files inside this archive.",
     "",
-    "csv/<vehicle>/fuel.csv, service.csv, tires.csv, reminders.csv, issues.csv, odometer.csv",
+    "csv/<vehicle>/fuel.csv, service.csv, tires.csv, reminders.csv, issues.csv, odometer.csv, trips.csv, def.csv",
     "    The same records as spreadsheets, one folder per vehicle. The folder",
     "    name is the vehicle's name followed by its id; data.json lists it as",
     "    each vehicle's \"csvFolder\". These open in Excel, Numbers or Google",
@@ -335,7 +343,7 @@ export async function buildAccountExport(
       buildReadme({ email: user!.email, exportedAt, vehicleCount: vehicles.length }),
     );
 
-    // --- CSVs: six per vehicle, same columns as the per-vehicle export ------
+    // --- CSVs: one set per vehicle, same columns as the per-vehicle export ------
     for (const vehicle of vehicles) {
       for (const dataset of EXPORT_DATASETS) {
         yield entry(

@@ -20,7 +20,7 @@ export interface TimelineItem {
   vehicleId: string;
   /** Display name for that vehicle: its nickname, else "year make model". */
   vehicleName: string;
-  kind: "fuel" | "service" | "issue" | "reminder";
+  kind: "fuel" | "service" | "issue" | "reminder" | "trip" | "def";
   title: string;
   subtitle: string;
   at: string; // ISO date
@@ -72,7 +72,7 @@ export async function buildTimelinePage(
   // Pull each source independently, newest-first, capped. One round-trip each,
   // in parallel — cheaper than a UNION view and keeps the per-kind formatting
   // here rather than in SQL.
-  const [vehicles, fuel, service, issues] = await Promise.all([
+  const [vehicles, fuel, service, issues, trips, def] = await Promise.all([
     // Names for the vehicleName field on every item. A vehicle that somehow
     // isn't found (it shouldn't happen — callers pass ids they just loaded)
     // falls back to an empty name rather than throwing.
@@ -100,6 +100,13 @@ export async function buildTimelinePage(
           orderBy: { reportedAt: "desc" },
           take,
         })
+      : [],
+    wanted.includes("trip")
+      ? prisma.trip.findMany({ where: { vehicleId: { in: vehicleIds }, startedAt: older }, orderBy: { startedAt: "desc" }, take })
+      : [],
+    // DEF is bought at the pump, so it comes with the fill-ups.
+    wanted.includes("fuel")
+      ? prisma.defEntry.findMany({ where: { vehicleId: { in: vehicleIds }, filledAt: older }, orderBy: { filledAt: "desc" }, take })
       : [],
   ]);
 
@@ -166,6 +173,47 @@ export async function buildTimelinePage(
             : "Open issue",
       at: i.reportedAt.toISOString(),
       miles: i.reportedMileage,
+      byName: null,
+      serviceTypeId: null,
+      category: null,
+    });
+  }
+
+  for (const t of trips) {
+    const miles = t.endOdometer - t.startOdometer;
+    const purpose = t.purpose.charAt(0).toUpperCase() + t.purpose.slice(1);
+    const parts = [`${miles.toLocaleString("en-US")} mi`, purpose];
+    if (t.isLoaded !== null) parts.push(t.isLoaded ? "Loaded" : "Empty");
+    items.push({
+      id: `trip_${t.id}`,
+      entryId: t.id,
+      vehicleId: t.vehicleId,
+      vehicleName: nameFor(t.vehicleId),
+      kind: "trip",
+      title: t.destination?.trim() ? `Trip · ${t.destination.trim()}` : "Trip",
+      subtitle: parts.join(" · "),
+      at: t.startedAt.toISOString(),
+      miles: t.endOdometer,
+      byName: null,
+      serviceTypeId: null,
+      category: null,
+    });
+  }
+
+  for (const d of def) {
+    const parts = [`${d.gallons.toFixed(1)} gal`];
+    if (d.totalCost != null) parts.push(`$${d.totalCost.toFixed(2)}`);
+    if (d.state) parts.push(d.state);
+    items.push({
+      id: `def_${d.id}`,
+      entryId: d.id,
+      vehicleId: d.vehicleId,
+      vehicleName: nameFor(d.vehicleId),
+      kind: "def",
+      title: "DEF",
+      subtitle: parts.join(" · "),
+      at: d.filledAt.toISOString(),
+      miles: null,
       byName: null,
       serviceTypeId: null,
       category: null,

@@ -1,3 +1,4 @@
+import { applyWorkFields, WorkError, workErrorResponse } from "@/lib/work";
 import { resolveVehicleAccess } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { parseJsonBody, vehicleUpdateBodySchema } from "@/lib/api-validators";
@@ -61,6 +62,18 @@ export async function GET(
       role: access.role,
       // Whether the household can see it, and whose it is if not the caller's.
       isShared: vehicle.householdId != null,
+      // Used for work, and the unit's details (null when not filled in).
+      work: {
+        isWorkVehicle: vehicle.isWorkVehicle,
+        unitNumber: vehicle.unitNumber,
+        gvwrLbs: vehicle.gvwrLbs,
+        payloadLbs: vehicle.payloadLbs,
+        axleCount: vehicle.axleCount,
+        fuelType: vehicle.fuelType,
+        tireSize: vehicle.tireSize,
+        dotNumber: vehicle.dotNumber,
+        plateState: vehicle.plateState,
+      },
       sharedBy: access.role === "owner" ? null : personName(vehicle.user),
     },
     reminders: reminders.map(reminderJson),
@@ -74,9 +87,14 @@ export async function GET(
  * not the household's owner) — a member or viewer gets
  * the same 404 a stranger does, matching the web updateVehicle action.
  *
- * Only these five columns are written. Everything else on the vehicle (VIN,
+ * Writes those five columns and, when the request carries them, the work
+ * fields (isWorkVehicle, unitNumber, gvwrLbs, payloadLbs, axleCount, fuelType,
+ * tireSize, dotNumber, plateState). Everything else on the vehicle (VIN,
  * plate, purchase info, photo, notes…) is untouched; those are edited on the
- * web. An empty string or null for nickname/trim clears it.
+ * web. An empty string or null clears a text field.
+ *
+ * 402 { ok: false, code: "work_vehicle_limit", message, current, max } when
+ * marking it as used for work would pass the plan's limit. Nothing is saved.
  */
 export async function PATCH(
   req: Request,
@@ -92,16 +110,25 @@ export async function PATCH(
   const input = await parseJsonBody(req, vehicleUpdateBodySchema);
   if (input instanceof Response) return input;
 
-  await prisma.vehicle.update({
-    where: { id: vehicleId },
-    data: {
-      nickname: input.nickname ?? null,
-      year: input.year,
-      make: input.make,
-      model: input.model,
-      trim: input.trim ?? null,
-    },
-  });
+  const { nickname, year, make, model, trim, ...work } = input;
+  try {
+    // One transaction: the work-vehicle limit is counted and the change
+    // written together (see applyWorkFields).
+    await prisma.$transaction((tx) =>
+      applyWorkFields(tx, access.vehicle.userId, vehicleId, {
+        nickname: nickname ?? null,
+        year,
+        make,
+        model,
+        trim: trim ?? null,
+        // Only the work fields the request actually carried.
+        ...Object.fromEntries(Object.entries(work).filter(([, value]) => value !== undefined)),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof WorkError) return workErrorResponse(error);
+    throw error;
+  }
 
   return Response.json({ ok: true });
 }

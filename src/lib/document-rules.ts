@@ -15,7 +15,7 @@ export const MAX_DOCUMENT_TITLE = 80;
 /** The whole request: the file plus 1 MB of room for the form's other fields. */
 export const MAX_DOCUMENT_REQUEST_BYTES = MAX_DOCUMENT_BYTES + 1024 * 1024;
 
-export const DOCUMENT_KINDS = ["warranty", "receipt", "manual", "insurance", "registration", "other"] as const;
+export const DOCUMENT_KINDS = ["warranty", "receipt", "manual", "insurance", "registration", "inspection", "permit", "tax", "other"] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
 
 /**

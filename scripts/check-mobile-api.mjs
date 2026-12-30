@@ -815,8 +815,9 @@ async function main() {
     JSON.stringify(Object.keys(secondFill).sort()) ===
       JSON.stringify([
         "filledAt", "gallons", "id", "missedFill", "notes", "odometer", "partialFill",
-        "pricePerGallon", "station", "totalCost", "tripMpg",
+        "pricePerGallon", "state", "station", "totalCost", "tripMpg",
       ]) &&
+      secondFill.state === null &&
       secondFill.tripMpg === 30 &&
       secondFill.totalCost === 35 &&
       secondFill.station === "Shell" &&

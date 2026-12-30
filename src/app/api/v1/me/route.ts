@@ -1,3 +1,5 @@
+import { activeFleetSize } from "@/lib/app-store/purchases";
+import { workAllowance } from "@/lib/work";
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { getEffectivePlan } from "@/lib/entitlements";
@@ -34,5 +36,9 @@ export async function GET(): Promise<Response> {
     planSource: user.isFounder ? "grandfathered" : user.planSource,
     // End of the current paid period; null for lifetime, founders and free.
     planExpiresAt: user.isFounder ? null : user.planExpiresAt,
+    // The person's own Fleet plan: 5, 10, or 0 for none.
+    fleetSize: await activeFleetSize(user.id),
+    // How many vehicles they may mark as used for work, and how many they have.
+    ...(await workAllowance(user.id)),
   });
 }

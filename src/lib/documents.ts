@@ -57,8 +57,8 @@ const listed = { id: true, vehicleId: true, title: true, kind: true, mimeType: t
  * anyone the car is shared with is NOT its owner here. An archived (removed)
  * vehicle still counts, so its papers can still be read and deleted.
  */
-async function requireOwner(actorId: string, vehicleId: string): Promise<{ isActive: boolean }> {
-  const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, userId: actorId }, select: { isActive: true } });
+async function requireOwner(actorId: string, vehicleId: string): Promise<{ isActive: boolean; isWorkVehicle: boolean }> {
+  const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, userId: actorId }, select: { isActive: true, isWorkVehicle: true } });
   if (!vehicle) throw new DocumentError(404, "not_found", "Not found.");
   return vehicle;
 }
@@ -84,7 +84,9 @@ export async function assertCanAddDocument(actorId: string, vehicleId: string): 
   const vehicle = await requireOwner(actorId, vehicleId);
   // A removed vehicle keeps its papers but takes no new ones.
   if (!vehicle.isActive) throw new DocumentError(404, "not_found", "Not found.");
-  if ((await getEffectivePlan(actorId)) !== "pro") {
+  // A work vehicle keeps its papers on any plan (every work feature comes
+  // with it); otherwise storing documents is part of Pro.
+  if (!vehicle.isWorkVehicle && (await getEffectivePlan(actorId)) !== "pro") {
     throw new DocumentError(402, "pro_required", "Storing documents is part of Domelight Pro.");
   }
   if ((await prisma.vehicleDocument.count({ where: { vehicleId } })) >= MAX_DOCUMENTS_PER_VEHICLE) throw tooMany();
@@ -101,7 +103,7 @@ export async function listDocuments(actorId: string, vehicleId: string) {
   return {
     documents,
     // So the app can explain itself before the person picks a file.
-    canAdd: vehicle.isActive && (await getEffectivePlan(actorId)) === "pro",
+    canAdd: vehicle.isActive && (vehicle.isWorkVehicle || (await getEffectivePlan(actorId)) === "pro"),
     limit: MAX_DOCUMENTS_PER_VEHICLE,
     maxBytes: MAX_DOCUMENT_BYTES,
   };

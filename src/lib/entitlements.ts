@@ -1,5 +1,8 @@
 import type { Prisma } from "@prisma/client";
 
+import { activeFleetSize } from "@/lib/app-store/purchases";
+import { WORK_VEHICLE_LIMITS } from "@/lib/work-rules";
+
 import { prisma } from "@/lib/db";
 
 /**
@@ -109,4 +112,25 @@ export async function householdMemberCap(
 ): Promise<number> {
   const plan = await getOwnPlan(ownerUserId, db); // the OWNER pays, so their own plan
   return limitsFor(plan).householdMembers;
+}
+
+// -----------------------------------------------------------------------------
+// Work vehicles
+// -----------------------------------------------------------------------------
+
+/**
+ * How many vehicles this person may mark as "used for work": 1 on Free, 2 on
+ * Pro (Lifetime and founders included, and Pro that comes through a
+ * household), 5 or 10 on a Fleet plan of their own. Personal vehicles are
+ * never counted.
+ */
+export async function workVehicleLimit(userId: string, db: Prisma.TransactionClient = prisma): Promise<number> {
+  const fleet = await activeFleetSize(userId, db);
+  if (fleet > 0) return fleet;
+  return (await getEffectivePlan(userId)) === "pro" ? WORK_VEHICLE_LIMITS.pro : WORK_VEHICLE_LIMITS.free;
+}
+
+/** The active vehicles this person owns that are marked as used for work. */
+export function workVehicleCount(userId: string, db: Prisma.TransactionClient = prisma): Promise<number> {
+  return db.vehicle.count({ where: { userId, isActive: true, isWorkVehicle: true } });
 }

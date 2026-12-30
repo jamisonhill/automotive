@@ -1,10 +1,12 @@
 import type {
+  DefEntry,
   FuelEntry,
   Issue,
   OdometerReading,
   Reminder,
   ServiceEntry,
   TireSet,
+  Trip,
 } from "@prisma/client";
 
 import { toCsv, type CsvColumn } from "@/lib/csv";
@@ -17,7 +19,7 @@ import { prisma } from "@/lib/db";
  * Two callers share it:
  *   - GET /api/export/{vehicleId}/{dataset}  (one CSV for one vehicle)
  *   - the full account export (src/lib/account-export.ts), which puts the
- *     same six CSVs for every vehicle into a ZIP.
+ *     same CSVs for every vehicle into a ZIP.
  *
  * Keeping the definitions here means the two can never drift apart: a column
  * added below shows up in both.
@@ -34,6 +36,8 @@ export const EXPORT_DATASETS = [
   "reminders",
   "issues",
   "odometer",
+  "trips",
+  "def",
 ] as const;
 export type ExportDataset = (typeof EXPORT_DATASETS)[number];
 
@@ -76,6 +80,9 @@ const FUEL_COLUMNS: CsvColumn<FuelEntry>[] = [
   { header: "trip_miles", value: (r) => r.tripMiles },
   { header: "trip_mpg", value: (r) => r.tripMpg },
   { header: "notes", value: (r) => r.notes },
+  // Added 2026-12-30, at the end so spreadsheets built on the older columns
+  // still line up.
+  { header: "state", value: (r) => r.state },
 ];
 
 const SERVICE_COLUMNS: CsvColumn<ServiceEntry>[] = [
@@ -160,11 +167,39 @@ const ODOMETER_COLUMNS: CsvColumn<OdometerReading>[] = [
  * The caller is responsible for checking that the signed-in person may see
  * this vehicle — this function trusts the id it is given.
  */
+const TRIP_COLUMNS: CsvColumn<Trip>[] = [
+  { header: "date", value: (r) => r.startedAt },
+  { header: "start_odometer", value: (r) => r.startOdometer },
+  { header: "end_odometer", value: (r) => r.endOdometer },
+  { header: "miles", value: (r) => r.endOdometer - r.startOdometer },
+  { header: "from", value: (r) => r.origin },
+  { header: "to", value: (r) => r.destination },
+  { header: "purpose", value: (r) => r.purpose },
+  { header: "reason", value: (r) => r.reason },
+  { header: "loaded", value: (r) => r.isLoaded },
+  { header: "cargo_weight_lbs", value: (r) => r.cargoWeightLbs },
+  { header: "revenue", value: (r) => r.revenue },
+  { header: "customer", value: (r) => r.customer },
+  { header: "notes", value: (r) => r.notes },
+];
+
+const DEF_COLUMNS: CsvColumn<DefEntry>[] = [
+  { header: "filled_at", value: (r) => r.filledAt },
+  { header: "gallons", value: (r) => r.gallons },
+  { header: "total_cost", value: (r) => r.totalCost },
+  { header: "state", value: (r) => r.state },
+  { header: "notes", value: (r) => r.notes },
+];
+
 export async function buildDatasetCsv(
   vehicleId: string,
   dataset: ExportDataset
 ): Promise<string> {
   switch (dataset) {
+    case "trips":
+      return toCsv(await prisma.trip.findMany({ where: { vehicleId }, orderBy: { startedAt: "asc" } }), TRIP_COLUMNS);
+    case "def":
+      return toCsv(await prisma.defEntry.findMany({ where: { vehicleId }, orderBy: { filledAt: "asc" } }), DEF_COLUMNS);
     case "fuel":
       return toCsv(
         await prisma.fuelEntry.findMany({

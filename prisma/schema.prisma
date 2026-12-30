@@ -262,6 +262,24 @@ model Vehicle {
   @@index([householdId, isActive])
   @@index([userId, isActive]) // listActiveVehicles once the OR-resolver lands
   documents VehicleDocument[]
+  trips      Trip[]
+  defEntries DefEntry[]
+
+  // --- Work vehicles -----------------------------------------------------------
+  // "Used for work" turns on the trip log, state on fill-ups and the rest of
+  // the work features. How many a person may mark depends on their plan
+  // (src/lib/entitlements.ts workVehicleLimit). The rest describe the unit.
+  isWorkVehicle Boolean @default(false)
+  unitNumber    String?
+  gvwrLbs       Int? // gross vehicle weight rating
+  payloadLbs    Int? // load capacity
+  axleCount     Int?
+  fuelType      String? // 'gasoline' | 'diesel' | 'electric' | 'hybrid' | 'cng' | 'propane' | 'other'
+  tireSize      String?
+  dotNumber     String?
+  plateState    String?
+
+  @@index([userId, isWorkVehicle, isActive])
 }
 
 // -----------------------------------------------------------------------------
@@ -358,6 +376,8 @@ model FuelEntry {
 
   // Offline-queue idempotency: the mobile outbox sends a clientId, so a retried
   // push after an ambiguous failure collides here instead of duplicating.
+  state String? // two-letter state or province where it was bought (work vehicles)
+
   clientId  String?
 
   createdAt DateTime @default(now())
@@ -839,4 +859,59 @@ model VehicleDocument {
   createdAt       DateTime @default(now())
 
   @@index([vehicleId, createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// Trip — one drive in a work vehicle: where, how far, and why. The record a
+// business-mileage log needs (date, destination, purpose, miles), with optional
+// load details for people who haul for hire. Odometer-based; no GPS.
+// -----------------------------------------------------------------------------
+model Trip {
+  id        String  @id @default(cuid())
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  startedAt     DateTime
+  startOdometer Int
+  endOdometer   Int
+  origin        String?
+  destination   String?
+  purpose       String // 'business' | 'personal' | 'commute' | 'other'
+  reason        String? // the business reason, in the person's words
+  notes         String?
+
+  // Load details. All optional; isLoaded null = not recorded.
+  isLoaded       Boolean?
+  cargoWeightLbs Int?
+  revenue        Float?
+  customer       String?
+
+  clientId        String? // the phone's own id, so a retried save isn't a duplicate
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@unique([vehicleId, clientId])
+  @@index([vehicleId, startedAt])
+}
+
+// -----------------------------------------------------------------------------
+// DefEntry — diesel exhaust fluid bought for a work vehicle. Kept apart from
+// FuelEntry on purpose: it counts toward spending and never toward MPG, and
+// this way the fuel math is untouched.
+// -----------------------------------------------------------------------------
+model DefEntry {
+  id        String  @id @default(cuid())
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  filledAt  DateTime
+  gallons   Float
+  totalCost Float?
+  state     String? // two-letter state or province
+  notes     String?
+
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@index([vehicleId, filledAt])
 }

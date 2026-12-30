@@ -52,7 +52,7 @@ export async function POST(
 
   const body = await parseJsonBody(req, fuelCreateBodySchema);
   if (body instanceof Response) return body;
-  const { clientId, confirmOdometer, ...input } = body;
+  const { clientId, confirmOdometer, state, ...input } = body;
 
   // Idempotency: a prior push with this clientId already created the row.
   // Verify and repair it before saying so.
@@ -88,6 +88,10 @@ export async function POST(
 
   try {
     const id = await saveNewFuelEntry(vehicleId, input, clientId ?? null);
+    // Where it was bought, for the fuel-by-state report. Work vehicles only.
+    if (state && access.vehicle.isWorkVehicle) {
+      await prisma.fuelEntry.update({ where: { id }, data: { state } });
+    }
     return Response.json({ ok: true, id, deduped: false });
   } catch (error) {
     // Two requests with the same clientId raced and the other one won: the

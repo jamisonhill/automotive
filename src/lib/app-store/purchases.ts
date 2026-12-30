@@ -1,7 +1,8 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 
 import { environmentMayGrantPro, type StoreTransaction } from "./jws";
-import { STORE_PRODUCTS } from "./products";
+import { FLEET_SIZES, STORE_PRODUCTS } from "./products";
 
 /**
  * Records verified App Store purchases and works out the plan they give.
@@ -207,4 +208,34 @@ export async function refreshPlanFromPurchases(userId: string, now: Date = new D
       data: { plan: "free", planSource: "none", planExpiresAt: null },
     });
   }
+}
+
+/**
+ * The largest Fleet plan this person has running right now: 5, 10, or 0 for
+ * none. Read from the purchases each time, not cached on the user, so it is
+ * right the moment a subscription lapses or is refunded.
+ *
+ * The same Sandbox rule as for Pro applies: on the production server a test
+ * purchase counts only for a review account.
+ */
+export async function activeFleetSize(
+  userId: string,
+  db: Prisma.TransactionClient = prisma,
+  now: Date = new Date(),
+): Promise<number> {
+  const purchases = await db.storePurchase.findMany({
+    where: { userId, revokedAt: null, productId: { in: Object.keys(FLEET_SIZES) } },
+    select: { productId: true, expiresAt: true, environment: true },
+  });
+  if (purchases.length === 0) return 0;
+  const user = await db.user.findUnique({ where: { id: userId }, select: { isReviewAccount: true } });
+  const isProductionServer = process.env.NODE_ENV === "production";
+  const sizes = purchases
+    .filter(
+      (purchase) =>
+        (purchase.expiresAt === null || purchase.expiresAt > now) &&
+        environmentMayGrantPro({ environment: purchase.environment, isProductionServer, isReviewAccount: user?.isReviewAccount ?? false }),
+    )
+    .map((purchase) => FLEET_SIZES[purchase.productId] ?? 0);
+  return Math.max(0, ...sizes);
 }

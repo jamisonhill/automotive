@@ -1,3 +1,4 @@
+import { jurisdiction, workVehicleFields } from "./work-rules";
 import { z } from "zod";
 
 import {
@@ -200,6 +201,8 @@ const fuelFields = {
   missedFill: flag(false),
   notes: optionalText(1000),
   confirmOdometer,
+  // Where it was bought. Kept only for work vehicles; ignored otherwise.
+  state: jurisdiction.optional(),
 };
 
 export const fuelUpdateBodySchema = z.object(fuelFields);
@@ -266,6 +269,9 @@ export const vehicleUpdateBodySchema = z.object({
   make: z.string().trim().min(1, "Make is required").max(60),
   model: z.string().trim().min(1, "Model is required").max(60),
   trim: optionalText(60),
+  // The work fields (lib/work-rules.ts). Each is optional and left alone when
+  // absent, which is how every build before 7 sends this request.
+  ...workVehicleFields,
 });
 
 // -----------------------------------------------------------------------------
