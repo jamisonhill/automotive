@@ -15,7 +15,7 @@
  */
 export const PRIVACY_MARKDOWN = `# Domelight — Privacy Policy
 
-**Last updated: December 29, 2026**
+**Last updated: December 30, 2026**
 
 ## Who we are
 
@@ -32,8 +32,10 @@ Domelight is a vehicle record-keeping app for iPhone, with a website at domeligh
 - **Account:** your email address and a securely hashed password. We never store your password in readable form.
 - **What you enter:** your vehicles, fuel fill-ups, service records, odometer readings, tire and condition details, reminders, issues, and any notes you add.
 - **Photos:** vehicle, receipt and fuel-pump photos you choose to add or scan.
+- **Documents:** files you choose to keep with a vehicle, such as warranty papers, receipts and manuals. Only you can see a vehicle's documents, even when the vehicle is shared with your household.
 - **Settings:** your choices about notifications and AI scanning, and when you made them.
 - **Notifications:** reminder notifications on your iPhone are scheduled by the app on the device itself. We don't collect a notification token.
+- **Appearance:** the colors and background you choose are kept on your iPhone. A photo you pick as a background stays on the iPhone and is never sent to us.
 - **Purchases:** if you buy Domelight Pro, a record of the purchase from Apple: its transaction identifier, which plan it is, and the dates it was bought, renews, ends or was refunded. Apple handles payment; we never receive or store your card details.
 - **Technical logs:** basic records of requests to our servers, such as IP address, time and the page or action requested. We use them to keep the service secure and working. When you ask for a password reset, we keep the IP address and browser details of that request with it for a short time, for security.
 - **Support:** if you write to us for help, your message and your email address.
@@ -73,11 +75,11 @@ We may also disclose information if the law requires it, or to protect the right
 
 Your data is stored on our server in the United States. Encrypted backups are kept on equipment we control and with our backup provider. If you use Domelight from another country, your data is transferred to and stored in the United States.
 
-We keep your data for as long as your account is open. When you delete your account, we delete your account, vehicles, history and photos from our server. Copies can remain in encrypted backups for a limited time, until those backups expire. Technical logs are kept for a limited time.
+We keep your data for as long as your account is open. When you delete your account, we delete your account, vehicles, history, photos and documents from our server. Copies can remain in encrypted backups for a limited time, until those backups expire. Technical logs are kept for a limited time.
 
 ## Your choices
 
-- **Export your data.** You can download everything you've entered, including photos, at any time and at no cost: in Settings in the iPhone app, or on the Account page on the website.
+- **Export your data.** You can download everything you've entered, including photos and documents, at any time and at no cost: in Settings in the iPhone app, or on the Account page on the website.
 - **Delete your account.** In Settings in the iPhone app, or on the Account page on the website. Deletion is permanent.
 - **AI scanning.** Turn it on or off in Settings in the iPhone app, or on the Account page on the website.
 - **Notifications.** Choose reminder emails in the same places. Notifications on your iPhone can be turned off in the app's Settings or in your iPhone's settings.

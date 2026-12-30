@@ -35,9 +35,9 @@ With Domelight Pro you can start a household and invite the people who drive you
 
 ## Keep a copy of your data
 
-In the app, open Settings and choose **Export My Data**. You get a file with everything you've entered, including photos. Exporting is free on every plan.
+In the app, open Settings and choose **Export My Data**. You get a file with everything you've entered, including photos and documents. Exporting is free on every plan.
 
 ## Delete your account
 
-In the app, open Settings and choose **Delete Account**. This permanently removes your account, your vehicles, their history and your photos. If you subscribe to Domelight Pro, cancel the subscription first: deleting your account does not cancel it. If you can't get into the app, write to us from the email address on your account and we'll delete it for you.
+In the app, open Settings and choose **Delete Account**. This permanently removes your account, your vehicles, their history, your photos and your documents. If you subscribe to Domelight Pro, cancel the subscription first: deleting your account does not cancel it. If you can't get into the app, write to us from the email address on your account and we'll delete it for you.
 `;
