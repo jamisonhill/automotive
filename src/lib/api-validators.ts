@@ -268,6 +268,21 @@ export const odometerBodySchema = z.object({
   confirmOdometer,
 });
 
+/**
+ * A VIN or serial number. Spaces and hyphens are dropped and letters are
+ * upper-cased, so "1ft-fw1e5 0nfa" saves as "1FTFW1E50NFA". Up to 17 letters
+ * and numbers: modern VINs are exactly 17, but older vehicles and many
+ * trailers carry a shorter serial, so a shorter one is accepted.
+ * Absent leaves the saved value alone; null or "" clears it.
+ */
+export const vinField = z.preprocess(
+  (value) => (typeof value === "string" ? value.replace(/[\s-]/g, "").toUpperCase() : value),
+  z
+    .union([z.literal(""), z.string().regex(/^[A-Z0-9]{1,17}$/, "A VIN has up to 17 letters and numbers.")])
+    .nullable()
+    .optional(),
+);
+
 // -----------------------------------------------------------------------------
 // Vehicle edit — only the five fields the mobile edit screen shows
 // -----------------------------------------------------------------------------
@@ -279,6 +294,7 @@ export const vehicleUpdateBodySchema = z.object({
   make: z.string().trim().min(1, "Make is required").max(60),
   model: z.string().trim().min(1, "Model is required").max(60),
   trim: optionalText(60),
+  vin: vinField,
   // For a trailer: the vehicle that usually pulls it. Absent leaves it alone;
   // null clears it. Checked against the owner's own vehicles in the route.
   towedByVehicleId: z.string().min(1).max(64).nullable().optional(),

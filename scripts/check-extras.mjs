@@ -201,6 +201,17 @@ async function main() {
   check("but can mark it done", (await call("POST", `${remindersPath}/${ownersReminder}/complete`, { token: member.token, body: {} })).status === 200);
   check("a member can change and delete their own reminder", (await call("PATCH", `${remindersPath}/${membersReminder}`, { token: member.token, body: { label: "Wash and wax", intervalMonths: 2 } })).status === 200 && (await call("DELETE", `${remindersPath}/${membersReminder}`, { token: member.token })).status === 200);
   check("the owner can change any reminder", (await call("PATCH", `${remindersPath}/${ownersReminder}`, { token: owner.token, body: reminderBody })).status === 200 && (await call("DELETE", `${remindersPath}/${ownersReminder}`, { token: owner.token })).status === 200);
+  // VIN: saved tidy, kept with the owner, and left alone by requests that don't mention it.
+  const vanPath = `/api/v1/vehicles/${van}`;
+  const vanBody = { year: 2020, make: "Ford", model: "Transit" };
+  result = await call("PATCH", vanPath, { token: owner.token, body: { ...vanBody, vin: "1ftbr1c8-0lka 12345" } });
+  check("the owner can save a VIN, tidied to capitals with no spaces", result.status === 200 && (await call("GET", vanPath, { token: owner.token })).body.vehicle.vin === "1FTBR1C80LKA12345", show(result));
+  check("a member sees the vehicle without its VIN", (await call("GET", vanPath, { token: member.token })).body.vehicle.vin === null);
+  check("an edit that doesn't mention the VIN leaves it alone", (await call("PATCH", vanPath, { token: owner.token, body: vanBody })).status === 200 && (await call("GET", vanPath, { token: owner.token })).body.vehicle.vin === "1FTBR1C80LKA12345");
+  check("a VIN that is too long or has symbols is refused", (await call("PATCH", vanPath, { token: owner.token, body: { ...vanBody, vin: "1FTBR1C80LKA123456" } })).status === 400 && (await call("PATCH", vanPath, { token: owner.token, body: { ...vanBody, vin: "ABC$123" } })).status === 400);
+  check("an empty VIN clears it", (await call("PATCH", vanPath, { token: owner.token, body: { ...vanBody, vin: "" } })).status === 200 && (await call("GET", vanPath, { token: owner.token })).body.vehicle.vin === null);
+  result = await call("POST", "/api/v1/vehicles", { token: member.token, body: { year: 2015, make: "Honda", model: "Fit", vin: "jhmge8h5xfc000001" } });
+  check("a VIN can be given when adding a vehicle", result.status === 201 && (await call("GET", `/api/v1/vehicles/${result.body.vehicle.id}`, { token: member.token })).body.vehicle.vin === "JHMGE8H5XFC000001", show(result));
   result = await call("GET", `/api/v1/vehicles/${van}/service`, { token: member.token });
   check("the whole service history is listed, newest first, for the maintenance record", result.status === 200 && result.body.entries.length === 1 && result.body.entries[0].label === "Brake pads" && result.body.entries[0].partsCost === 251, show(result));
   check("a stranger can't list it", (await call("GET", `/api/v1/vehicles/${van}/service`, { token: stranger.token })).status === 404);

@@ -55,6 +55,8 @@ export async function GET(
       make: vehicle.make,
       model: vehicle.model,
       trim: vehicle.trim,
+      // The VIN stays with the vehicle's owner: people it is shared with get null.
+      vin: access.role === "owner" ? vehicle.vin : null,
       // currentMiles (last valid reading), odometerReadAt, estimatedMiles,
       // mileageIsEstimate, odometerConfidence — see odometerJson().
       ...odometerJson(odometer),
@@ -94,7 +96,7 @@ export async function GET(
  *
  * Writes those five columns and, when the request carries them, the work
  * fields (isWorkVehicle, unitNumber, gvwrLbs, payloadLbs, axleCount, fuelType,
- * tireSize, dotNumber, plateState). Everything else on the vehicle (VIN,
+ * tireSize, dotNumber, plateState) and `vin`. Everything else on the vehicle (
  * plate, purchase info, photo, notes…) is untouched; those are edited on the
  * web. An empty string or null clears a text field.
  *
@@ -115,7 +117,7 @@ export async function PATCH(
   const input = await parseJsonBody(req, vehicleUpdateBodySchema);
   if (input instanceof Response) return input;
 
-  const { nickname, year, make, model, trim, ...work } = input;
+  const { nickname, year, make, model, trim, vin, ...work } = input;
   // What pulls a trailer must be one of the owner's own vehicles.
   if (work.towedByVehicleId) {
     const tractor = await prisma.vehicle.findFirst({
@@ -140,6 +142,8 @@ export async function PATCH(
         make,
         model,
         trim: trim ?? null,
+        // Left alone when the request doesn't mention it (every build before 9).
+        ...(vin === undefined ? {} : { vin: vin || null }),
         // Only the work fields the request actually carried.
         ...Object.fromEntries(Object.entries(work).filter(([, value]) => value !== undefined)),
       }),

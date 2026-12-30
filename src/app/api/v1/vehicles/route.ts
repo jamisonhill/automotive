@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { roleOnVehicle, roleRelations } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
+import { vinField } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
 import { canAddVehicle, trailerAllowance } from "@/lib/entitlements";
 import { parseStoredGroups, visibleGroups } from "@/lib/garage-groups";
@@ -104,6 +105,7 @@ const createSchema = z.object({
   make: z.string().trim().min(1).max(60),
   model: z.string().trim().min(1).max(60),
   trim: z.string().trim().max(60).optional(),
+  vin: vinField,
   currentMiles: z.number().int().min(0).max(5_000_000).optional(),
   // Private unless asked for. Ignored when the caller isn't in a household.
   shareWithHousehold: z.boolean().optional(),
@@ -183,6 +185,7 @@ export async function POST(req: Request): Promise<Response> {
         make: input.make,
         model: input.model,
         trim: input.trim?.trim() || null,
+        vin: input.vin || null,
         kind: isTrailer ? "trailer" : "vehicle",
         towedByVehicleId: isTrailer ? (input.towedByVehicleId ?? null) : null,
       },
