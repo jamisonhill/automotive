@@ -9,6 +9,8 @@
 - `main` adds the review fixes (garage-mobile `docs/reviews/2026-12-22-pre-launch-review.md`):
   security hardening, household vehicles shared, one fuel and reminder math, odometer
   checks, /support page. Deployed 2026-12-22.
+- Live since 2026-12-30 (f6d1cdf, image 8cad27cc): work vehicles (trips, DEF, fuel by state, the
+  cap by plan, Fleet product IDs). No app build uses it yet.
 - Live since 2026-12-30 (f08cd37, image c740c6d9): vehicle documents, email and password change
   from the app, timeline paging, cars in several groups.
 - Household sharing you control is live (c770c6a, image 0860065f, 2026-12-29). Known gap: a shared
@@ -16,7 +18,7 @@
 - Earlier, image 4fb769bf = `main` c2c59c4 (2026-12-28): web scan limits, service detail API,
   `POST /api/webhooks/app-store`, quieter sweep log, 1.0 legal wording.
 - Checks on `main`: check-mobile-api 439, check-account 151, check-purchases 120,
-  check-reminders 49, check-household 63, check-additions 77, `npm test` 95, `npm run test:reminders` 49.
+  check-reminders 49, check-household 63, check-additions 77, check-work 66, `npm test` 103, `npm run test:reminders` 49.
 
 ## Next action
 1. Not done from the review: CI does not run the checks.
