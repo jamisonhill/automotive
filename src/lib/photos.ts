@@ -84,7 +84,8 @@ export async function readUploadForm(
     new UploadError(
       413,
       "file_too_large",
-      `That upload is too large. The limit is ${Math.round(MAX_PHOTO_BYTES / 1024 / 1024)} MB.`,
+      // The request limit is the file limit plus 1 MB of room for the form itself.
+      `That upload is too large. The limit is ${Math.round((maxBytes - 1024 * 1024) / 1024 / 1024)} MB.`,
     );
 
   const contentType = req.headers.get("content-type") ?? "";

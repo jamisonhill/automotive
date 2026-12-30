@@ -1,3 +1,4 @@
+import { completeEmailChange } from "@/lib/auth/account-changes";
 import { prisma } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
 import { hashToken, mintToken } from "@/lib/tokens";
@@ -96,6 +97,17 @@ export async function confirmEmailVerification(
     select: { userId: true, email: true },
   });
   if (!token) throw new InvalidVerificationTokenError();
+
+  // A link for a NEW address (an email change) rather than the current one:
+  // moving the account to it is the confirmation.
+  const user = await prisma.user.findUnique({
+    where: { id: token.userId },
+    select: { email: true, pendingEmail: true },
+  });
+  if (user && user.email !== token.email && user.pendingEmail === token.email) {
+    if (!(await completeEmailChange(token.userId, token.email))) throw new InvalidVerificationTokenError();
+    return { userId: token.userId };
+  }
 
   // Only verify if the token's address still matches the user's current email.
   // If they changed it after requesting, this token is stale — reject.

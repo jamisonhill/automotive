@@ -1,14 +1,15 @@
 import { apiAuth } from "@/lib/api-auth";
 import { prisma } from "@/lib/db";
 import { garageVehicleWhere } from "@/lib/garage-view";
-import { buildTimeline } from "@/lib/timeline";
+import { buildTimelinePage } from "@/lib/timeline";
+import { timelineQuery } from "@/lib/timeline-query";
 
 /**
  * GET /api/v1/timeline → the unified activity ledger across EVERY vehicle the
  * caller can see (owned + household + shared), newest first. Powers the Timeline
  * tab. Auth: Bearer or cookie.
  */
-export async function GET(): Promise<Response> {
+export async function GET(req: Request): Promise<Response> {
   const auth = await apiAuth();
   if (auth instanceof Response) return auth;
 
@@ -24,10 +25,20 @@ export async function GET(): Promise<Response> {
     vehicles.map((v) => [v.id, v.nickname ?? `${v.year} ${v.make} ${v.model}`]),
   );
 
-  const items = await buildTimeline(ids, 60);
+  // Optional: ?before=<ISO date>&limit=<n>&kinds=fuel,service,issue&serviceType=<id>
+  // &vehicleId=<id>. With none of them this answers as it always has.
+  const url = new URL(req.url);
+  const { limit, options } = timelineQuery(url, 60);
+  const onlyVehicle = url.searchParams.get("vehicleId");
+  const { items, hasMore } = await buildTimelinePage(
+    // An id they can't see matches nothing, the same as one that doesn't exist.
+    onlyVehicle ? ids.filter((id) => id === onlyVehicle) : ids,
+    limit,
+    options,
+  );
 
   // Each item already carries vehicleId / vehicleName / entryId (see
   // buildTimeline). The top-level `vehicles` list is kept for clients that
   // want to build a filter menu without scanning the items.
-  return Response.json({ items, vehicles: [...nameById.entries()].map(([id, name]) => ({ id, name })) });
+  return Response.json({ items, hasMore, vehicles: [...nameById.entries()].map(([id, name]) => ({ id, name })) });
 }

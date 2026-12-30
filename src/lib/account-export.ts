@@ -8,7 +8,7 @@ import {
   EXPORT_DATASETS,
   vehicleSlug,
 } from "@/lib/export-datasets";
-import { storage } from "@/lib/storage";
+import { storage, type StoreName } from "@/lib/storage";
 import type { ZipEntry } from "@/lib/zip";
 
 /*
@@ -23,6 +23,7 @@ import type { ZipEntry } from "@/lib/zip";
  *     csv/<vehicle>/<dataset>.csv     the same six CSVs the per-vehicle export gives
  *     photos/<file>                   every stored photo
  *     receipts/<file>                 every stored receipt
+ *     documents/<file>                every document kept with a vehicle
  *
  * Only vehicles the person OWNS are included (Vehicle.userId). Vehicles that
  * are merely shared with them belong to someone else and are left out.
@@ -78,7 +79,7 @@ function isSafeArchivePath(key: string): boolean {
 
 /** Read one stored file fully into memory (uploads are capped at 10 MB). */
 async function readStoredFile(
-  kind: "photos" | "receipts",
+  kind: StoreName,
   key: string,
 ): Promise<Buffer> {
   const stream: Readable = await storage(kind).getStream(key);
@@ -110,6 +111,7 @@ async function loadOwnedVehicles(userId: string) {
       },
       tirePressureLogs: { orderBy: { recordedAt: "asc" } },
       photos: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+      documents: { orderBy: { createdAt: "asc" } },
     },
   });
 }
@@ -118,7 +120,7 @@ type OwnedVehicle = Awaited<ReturnType<typeof loadOwnedVehicles>>[number];
 
 /** One stored file to copy into the ZIP. */
 interface FileToExport {
-  kind: "photos" | "receipts";
+  kind: StoreName;
   /** The key the storage layer knows the file by. */
   storageKey: string;
   /** Where it goes in the ZIP, relative to EXPORT_ROOT — also what data.json references. */
@@ -136,7 +138,7 @@ interface FileToExport {
  */
 function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
   /** Register a stored file and return its path inside the export (or null). */
-  const fileReference = (kind: "photos" | "receipts", key: string | null): string | null => {
+  const fileReference = (kind: StoreName, key: string | null): string | null => {
     if (!key) return null;
     const archivePath = `${kind}/${key}`;
     // The same file can only be written to the ZIP once.
@@ -161,6 +163,7 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
     tireSets,
     tirePressureLogs,
     photos,
+    documents,
     ...vehicleFields
   } = vehicle;
 
@@ -212,6 +215,12 @@ function describeVehicle(vehicle: OwnedVehicle, files: FileToExport[]) {
         file: fileReference("photos", storageKey),
       }),
     ),
+    /** Warranty papers, receipts, manuals and the like. */
+    documents: documents.map(({ storageKey, createdByUserId: _createdByUserId, ...document }) => ({
+      ...document,
+      /** Path of the file inside this export. */
+      file: fileReference("documents", storageKey),
+    })),
   };
 }
 
@@ -254,7 +263,7 @@ function buildReadme(params: {
     "    Every record in one JSON file: your account (email, created date,",
     "    garage groups) and each vehicle with its baseline, odometer readings,",
     "    fuel entries, service entries, reminders, issues, tire sets (with tread-depth logs),",
-    "    tire-pressure logs and photo details. Every record keeps its id, so",
+    "    tire-pressure logs, photo details and documents. Every record keeps its id, so",
     "    links between records still work — for example an issue's",
     "    resolvedServiceEntryId is the id of a service entry, and a pressure",
     "    log's tireSetId is the id of a tire set. Fields ending in \"File\" (and",
@@ -271,6 +280,10 @@ function buildReadme(params: {
     "",
     "receipts/",
     "    Every receipt (image or PDF) attached to a service entry.",
+    "",
+    "documents/",
+    "    Every document you keep with a vehicle (warranty, manual, and so on).",
+    "    data.json lists each one's title under its vehicle's \"documents\".",
     "",
     "Formats",
     "-------",

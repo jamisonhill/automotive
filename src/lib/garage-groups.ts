@@ -35,16 +35,19 @@ export const garageGroupsBodySchema = z.object({
 });
 
 /**
- * Keep only vehicles the person can see, and each vehicle in one group (the
- * first that lists it). Cars get archived or stop being shared; the saved
- * groups aren't rewritten when that happens, so this runs on every read.
+ * Keep only vehicles the person can see. Cars get archived or stop being
+ * shared; the saved groups aren't rewritten when that happens, so this runs on
+ * every read.
+ *
+ * A vehicle may be in several groups (a truck that is both "Mine" and part of
+ * "The Fleet"), but is listed once in each.
  */
 export function visibleGroups(groups: GarageGroup[], accessibleIds: Iterable<string>): GarageGroup[] {
-  const remaining = new Set(accessibleIds);
+  const accessible = new Set(accessibleIds);
   return groups.map((group) => ({
     name: group.name,
-    // Set.delete answers true only the first time, which also drops repeats.
-    vehicleIds: group.vehicleIds.filter((id) => remaining.delete(id)),
+    // A Set keeps the first of any repeats, in order.
+    vehicleIds: [...new Set(group.vehicleIds)].filter((id) => accessible.has(id)),
   }));
 }
 

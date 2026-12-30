@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { getServiceTypeById } from "@/lib/service-types";
+import { TIMELINE_KINDS, type TimelineOptions } from "@/lib/timeline-query";
 
 /**
  * The unified activity ledger. Fuel-ups, service, and issues from one or many
@@ -26,6 +27,12 @@ export interface TimelineItem {
   miles: number | null;
   /** Attribution in a shared household. Null until A.4 createdBy lands. */
   byName: string | null;
+  /** For a service: its catalog id ("oil_change", "custom"), so the app can
+   *  pick an icon and filter by type. Null for everything else. */
+  serviceTypeId: string | null;
+  /** For a service: "routine", "repair", "inspection", "modification" or
+   *  "diagnostic". Null for everything else. */
+  category: string | null;
 }
 
 /**
@@ -37,8 +44,27 @@ export interface TimelineItem {
 export async function buildTimeline(
   vehicleIds: string[],
   limit = 50,
+  options: TimelineOptions = {},
 ): Promise<TimelineItem[]> {
-  if (vehicleIds.length === 0) return [];
+  return (await buildTimelinePage(vehicleIds, limit, options)).items;
+}
+
+/**
+ * The same, and also whether anything older was left out, so the app knows
+ * whether to offer "Show Earlier".
+ */
+export async function buildTimelinePage(
+  vehicleIds: string[],
+  limit = 50,
+  options: TimelineOptions = {},
+): Promise<{ items: TimelineItem[]; hasMore: boolean }> {
+  if (vehicleIds.length === 0) return { items: [], hasMore: false };
+
+  const wanted = options.serviceType ? ["service"] : (options.kinds ?? TIMELINE_KINDS);
+  const older = options.before ? { lt: options.before } : undefined;
+  // One more than asked for from each source: if the merged list is longer
+  // than `limit`, something older exists.
+  const take = limit + 1;
 
   // Pull each source independently, newest-first, capped. One round-trip each,
   // in parallel — cheaper than a UNION view and keeps the per-kind formatting
@@ -51,21 +77,27 @@ export async function buildTimeline(
       where: { id: { in: vehicleIds } },
       select: { id: true, nickname: true, year: true, make: true, model: true },
     }),
-    prisma.fuelEntry.findMany({
-      where: { vehicleId: { in: vehicleIds } },
-      orderBy: { filledAt: "desc" },
-      take: limit,
-    }),
-    prisma.serviceEntry.findMany({
-      where: { vehicleId: { in: vehicleIds } },
-      orderBy: { performedAt: "desc" },
-      take: limit,
-    }),
-    prisma.issue.findMany({
-      where: { vehicleId: { in: vehicleIds } },
-      orderBy: { reportedAt: "desc" },
-      take: limit,
-    }),
+    wanted.includes("fuel")
+      ? prisma.fuelEntry.findMany({
+          where: { vehicleId: { in: vehicleIds }, filledAt: older },
+          orderBy: { filledAt: "desc" },
+          take,
+        })
+      : [],
+    wanted.includes("service")
+      ? prisma.serviceEntry.findMany({
+          where: { vehicleId: { in: vehicleIds }, performedAt: older, serviceType: options.serviceType },
+          orderBy: { performedAt: "desc" },
+          take,
+        })
+      : [],
+    wanted.includes("issue")
+      ? prisma.issue.findMany({
+          where: { vehicleId: { in: vehicleIds }, reportedAt: older },
+          orderBy: { reportedAt: "desc" },
+          take,
+        })
+      : [],
   ]);
 
   const vehicleNameById = new Map(
@@ -90,6 +122,8 @@ export async function buildTimeline(
       at: f.filledAt.toISOString(),
       miles: f.odometer,
       byName: null,
+      serviceTypeId: null,
+      category: null,
     });
   }
 
@@ -108,6 +142,8 @@ export async function buildTimeline(
       at: s.performedAt.toISOString(),
       miles: s.odometer,
       byName: null,
+      serviceTypeId: s.serviceType,
+      category: getServiceTypeById(s.serviceType)?.category ?? null,
     });
   }
 
@@ -128,13 +164,15 @@ export async function buildTimeline(
       at: i.reportedAt.toISOString(),
       miles: i.reportedMileage,
       byName: null,
+      serviceTypeId: null,
+      category: null,
     });
   }
 
   // Merge: newest first. String ISO compares chronologically, but parse to be
   // safe across timezone-offset formats.
   items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  return items.slice(0, limit);
+  return { items: items.slice(0, limit), hasMore: items.length > limit };
 }
 
 function sumOrNull(a: number | null, b: number | null): number | null {

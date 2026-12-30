@@ -261,6 +261,7 @@ model Vehicle {
 
   @@index([householdId, isActive])
   @@index([userId, isActive]) // listActiveVehicles once the OR-resolver lands
+  documents VehicleDocument[]
 }
 
 // -----------------------------------------------------------------------------
@@ -814,4 +815,28 @@ model Photo {
   @@index([serviceEntryId, kind, sortOrder])
   @@index([issueId, sortOrder])
   @@index([status, createdAt]) // orphan sweeper
+}
+
+// -----------------------------------------------------------------------------
+// VehicleDocument — a file kept with a vehicle: warranty papers, a purchase
+// receipt, the owner's manual. Only the vehicle's owner can see these (never
+// the household): purchase papers are private. Uploading needs Pro; reading,
+// downloading and deleting never do.
+// -----------------------------------------------------------------------------
+model VehicleDocument {
+  id        String  @id @default(cuid())
+  vehicleId String
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+  title String // <= 80 chars, shown in the list
+  kind  String // 'warranty' | 'receipt' | 'manual' | 'insurance' | 'registration' | 'other'
+
+  storageKey String @unique // random file name inside the "documents" store
+  mimeType   String // decided from the file's own bytes, never from its name
+  bytes      Int
+
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+
+  @@index([vehicleId, createdAt])
 }

@@ -24,6 +24,9 @@ import { dataDir } from "@/lib/config";
  * change — and the migration script can copy every file through this same seam.
  */
 
+/** The separate folders (or key prefixes) files are kept under. */
+export type StoreName = "photos" | "receipts" | "documents";
+
 export interface StorageAdapter {
   /** Store bytes under a key. Returns the key (unchanged) for chaining. */
   put(key: string, body: Buffer, contentType: string): Promise<string>;
@@ -41,7 +44,7 @@ export interface StorageAdapter {
 
 // --- Local (NAS) driver — the current behavior -------------------------------
 class LocalStorage implements StorageAdapter {
-  constructor(private subdir: "photos" | "receipts") {}
+  constructor(private subdir: StoreName) {}
 
   private dir(): string {
     return path.join(dataDir(), this.subdir);
@@ -73,7 +76,7 @@ class R2Storage implements StorageAdapter {
   private bucket: string;
   private publicBase: string | null;
 
-  constructor(private prefix: "photos" | "receipts") {
+  constructor(private prefix: StoreName) {
     const accountId = requireEnv("R2_ACCOUNT_ID");
     this.bucket = requireEnv("R2_BUCKET");
     this.publicBase = process.env.R2_PUBLIC_BASE ?? null;
@@ -139,7 +142,7 @@ function requireEnv(name: string): string {
 // Cached per subdir so we don't rebuild the S3 client on every call.
 const cache = new Map<string, StorageAdapter>();
 
-export function storage(subdir: "photos" | "receipts"): StorageAdapter {
+export function storage(subdir: StoreName): StorageAdapter {
   const key = `${process.env.STORAGE_DRIVER ?? "local"}:${subdir}`;
   const existing = cache.get(key);
   if (existing) return existing;

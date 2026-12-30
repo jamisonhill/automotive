@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 
 import { prisma } from "@/lib/db";
-import { storage } from "@/lib/storage";
+import { storage, type StoreName } from "@/lib/storage";
 
 /*
  * Account-level operations shared by the web (/account server actions) and
@@ -116,16 +116,18 @@ export type DeleteAccountResult =
 export interface UserFileKeys {
   photos: string[];
   receipts: string[];
+  documents: string[];
 }
 
 /**
  * Find every stored file that belongs to the vehicles this user OWNS.
  *
- * There are four columns in the schema that hold a storage key:
+ * There are five columns in the schema that hold a storage key:
  *   - Vehicle.photoPath          → "photos"   (the vehicle's cover photo)
  *   - Photo.storageKey           → "photos"   (attach-anywhere photos)
  *   - Photo.thumbKey             → "photos"   (their thumbnails, when present)
  *   - ServiceEntry.receiptPath   → "receipts" (receipt image or PDF)
+ *   - VehicleDocument.storageKey → "documents" (warranty papers, manuals)
  *
  * Photos are collected by VEHICLE, not by who uploaded them: a photo a
  * household member added to this user's car is deleted with the car (its
@@ -134,7 +136,8 @@ export interface UserFileKeys {
  */
 export async function collectUserFileKeys(userId: string): Promise<UserFileKeys> {
   const ownedVehicles = { vehicle: { userId } };
-  const [vehicles, photos, serviceEntries] = await Promise.all([
+  const [documents, vehicles, photos, serviceEntries] = await Promise.all([
+    prisma.vehicleDocument.findMany({ where: ownedVehicles, select: { storageKey: true } }),
     prisma.vehicle.findMany({
       where: { userId, photoPath: { not: null } },
       select: { photoPath: true },
@@ -164,6 +167,7 @@ export async function collectUserFileKeys(userId: string): Promise<UserFileKeys>
     receipts: [
       ...new Set(serviceEntries.map((entry) => entry.receiptPath).filter(isKey)),
     ],
+    documents: documents.map((document) => document.storageKey),
   };
 }
 
@@ -174,7 +178,7 @@ export async function collectUserFileKeys(userId: string): Promise<UserFileKeys>
  * would only tell the person "it didn't work" when it did.
  */
 async function deleteStoredFiles(
-  kind: "photos" | "receipts",
+  kind: StoreName,
   keys: string[],
 ): Promise<void> {
   const store = storage(kind);
@@ -249,6 +253,7 @@ export async function deleteAccount(userId: string): Promise<DeleteAccountResult
 
   await deleteStoredFiles("photos", fileKeys.photos);
   await deleteStoredFiles("receipts", fileKeys.receipts);
+  await deleteStoredFiles("documents", fileKeys.documents);
 
   return { ok: true };
 }

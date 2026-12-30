@@ -10,7 +10,7 @@ export async function GET(): Promise<Response> {
   const user = await prisma.user.findUnique({
     where: { id: auth.userId },
     select: {
-      id: true, email: true, displayName: true, emailVerifiedAt: true, aiConsentAt: true,
+      id: true, email: true, displayName: true, emailVerifiedAt: true, aiConsentAt: true, pendingEmail: true,
       planSource: true, planExpiresAt: true, isFounder: true,
     },
   });
@@ -22,6 +22,8 @@ export async function GET(): Promise<Response> {
     email: user.email,
     displayName: user.displayName,
     emailVerified: user.emailVerifiedAt != null,
+    // An address waiting to be confirmed (see /api/v1/account/email), or null.
+    pendingEmail: user.pendingEmail,
     // Whether the user has consented to sending photos to Anthropic for OCR.
     aiConsent: user.aiConsentAt != null,
     plan,

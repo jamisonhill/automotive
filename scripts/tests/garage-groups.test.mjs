@@ -15,8 +15,8 @@ test("names must be present, short and different", () => {
   assert.equal(ok(Array.from({ length: MAX_GROUPS + 1 }, (_, i) => group(`g${i}`))), false);
 });
 
-test("only visible cars are kept, each in the first group that lists it", () => {
-  assert.deepEqual(visibleGroups([group("Mine", "b", "gone", "b"), group("Kids", "b", "a")], ["a", "b"]), [group("Mine", "b"), group("Kids", "a")]);
+test("only visible cars are kept; a car can be in several groups, once in each", () => {
+  assert.deepEqual(visibleGroups([group("Mine", "b", "gone", "b"), group("Kids", "b", "a")], ["a", "b"]), [group("Mine", "b"), group("Kids", "b", "a")]);
 });
 
 test("missing or damaged stored groups read as none", () => {

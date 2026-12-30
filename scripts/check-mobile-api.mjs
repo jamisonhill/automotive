@@ -1413,12 +1413,12 @@ async function main() {
     expect401("PUT /garage/groups without a token is 401", await putGroups(null, []));
     check("GET /vehicles starts with no groups", (await groupsOf(stranger.token)) === "[]");
     expect(
-      "PUT /garage/groups saves, trims names, and drops cars the person can't see and repeats",
+      "PUT /garage/groups saves, trims names, drops cars the person can't see and repeats; a car can be in two groups",
       await putGroups(stranger.token, [{ name: " Mine ", vehicleIds: [strangerCar, vehicleId, strangerCar] }, { name: "Kids", vehicleIds: [strangerCar] }]),
       200,
-      (b) => JSON.stringify(b.groups) === JSON.stringify([{ name: "Mine", vehicleIds: [strangerCar] }, { name: "Kids", vehicleIds: [] }]),
+      (b) => JSON.stringify(b.groups) === JSON.stringify([{ name: "Mine", vehicleIds: [strangerCar] }, { name: "Kids", vehicleIds: [strangerCar] }]),
     );
-    check("side effect: GET /vehicles returns the groups in order", (await groupsOf(stranger.token)) === JSON.stringify([{ name: "Mine", vehicleIds: [strangerCar] }, { name: "Kids", vehicleIds: [] }]));
+    check("side effect: GET /vehicles returns the groups in order", (await groupsOf(stranger.token)) === JSON.stringify([{ name: "Mine", vehicleIds: [strangerCar] }, { name: "Kids", vehicleIds: [strangerCar] }]));
     check("side effect: nobody else's groups changed", (await groupsOf(owner.token)) === "[]");
     expect400("PUT /garage/groups with the same name twice is 400", await putGroups(stranger.token, [{ name: "Mine", vehicleIds: [] }, { name: "mine ", vehicleIds: [] }]));
     expect400("PUT /garage/groups with a blank name is 400", await putGroups(stranger.token, [{ name: "  ", vehicleIds: [] }]));
