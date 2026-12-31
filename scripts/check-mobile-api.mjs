@@ -544,7 +544,7 @@ async function main() {
       oilBefore.milesRemaining === -5000 &&
       oilBefore.daysRemaining < -200 &&
       oilBefore.trigger === "date" &&
-      oilBefore.detail === `overdue by ${Math.abs(oilBefore.daysRemaining)} d`,
+      oilBefore.detail === `overdue by ${Math.round(-oilBefore.daysRemaining / 30.44)} months`,
     JSON.stringify(oilBefore),
   );
   const pausedInList = firstList.find((r) => r.id === pausedReminder);
