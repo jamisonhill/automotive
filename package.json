@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "check:review-window": "node scripts/check-review-window.mjs",
     "test:reminders": "node --test \"tests/reminders/*.test.mjs\"",
     "test": "node --import ./scripts/tests/register.mjs --test \"scripts/tests/*.test.mjs\"",
     "db:push": "prisma db push",

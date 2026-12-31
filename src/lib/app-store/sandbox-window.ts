@@ -10,7 +10,8 @@
  * What keeps it from giving Pro away:
  *   - It is off unless SANDBOX_PURCHASES_UNTIL holds a date in the future.
  *   - A date more than 45 days away is ignored, so a typo ("2072") can't leave
- *     it open for years.
+ *     it open for years. (It would open 45 days before that date, so the
+ *     server's log says at startup whether the window is open or ignored.)
  *   - Whatever it grants, Lifetime included, ends when the window does.
  *   - Only Apple can sign a Sandbox receipt, and only App Review, our own
  *     TestFlight testers and our own sandbox accounts can make one.
@@ -30,6 +31,8 @@ export function parseSandboxWindow(setting: string | undefined, now: Date): Date
   if (!text || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z$/.test(text)) return null;
   const end = new Date(text);
   if (Number.isNaN(end.getTime()) || end <= now) return null;
+  // JavaScript reads February 30 as March 2. Refuse a day that doesn't exist.
+  if (!end.toISOString().startsWith(text.slice(0, 16))) return null;
   if (end.getTime() - now.getTime() > LONGEST_WINDOW_DAYS * 86_400_000) return null;
   return end;
 }

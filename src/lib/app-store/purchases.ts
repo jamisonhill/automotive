@@ -70,10 +70,25 @@ export async function recordTransactions(
       continue;
     }
 
-    const existing = await prisma.storePurchase.findUnique({
+    let existing = await prisma.storePurchase.findUnique({
       where: { originalTransactionId: transaction.originalTransactionId },
       select: { id: true, userId: true, purchasedAt: true, environment: true },
     });
+
+    // Apple numbers test and real purchases separately, so one ID could exist
+    // in both. They are never the same purchase, and one must not overwrite
+    // the other (the notification handler has the same rule).
+    if (existing && existing.environment !== transaction.environment) {
+      if (transaction.environment !== "Production") {
+        conflicts += 1;
+        continue;
+      }
+      // Something was paid for: the test row gives way to it.
+      const { id, userId: testOwner } = existing;
+      await prisma.storePurchase.deleteMany({ where: { id, environment: { not: "Production" } } });
+      if (testOwner !== userId) await refreshPlanFromPurchases(testOwner);
+      existing = null;
+    }
 
     // During the review window, a test purchase follows the person using it.
     if (
@@ -84,7 +99,7 @@ export async function recordTransactions(
     ) {
       const previousOwner = existing.userId;
       // The old owner is in the WHERE, so two syncs at once can't both move it.
-      const moved = await prisma.storePurchase.updateMany({ where: { id: existing.id, userId: previousOwner }, data: { userId } });
+      const moved = await prisma.storePurchase.updateMany({ where: { id: existing.id, userId: previousOwner, environment: "Sandbox" }, data: { userId } });
       if (moved.count === 1) {
         existing.userId = userId;
         // The account it left no longer has it.
@@ -156,6 +171,7 @@ export async function recordTransactions(
       await prisma.storePurchase.updateMany({
         where: {
           id: existing.id,
+          environment: transaction.environment,
           // An older receipt arriving late can't roll a renewal back.
           purchasedAt: { lte: transaction.purchaseDate },
           ...(isRefund
@@ -189,7 +205,7 @@ export async function recordTransactions(
 export async function refreshPlanFromPurchases(userId: string, now: Date = new Date()): Promise<void> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { isFounder: true, planSource: true, isReviewAccount: true },
+    select: { isFounder: true, plan: true, planSource: true, planExpiresAt: true, isReviewAccount: true },
   });
   if (!user || user.isFounder) return;
 
@@ -209,8 +225,14 @@ export async function refreshPlanFromPurchases(userId: string, now: Date = new D
   const active = purchases
     .filter((purchase) => environmentMayGrantPro({ environment: purchase.environment, ...account, sandboxOpenUntil: openUntil }))
     // A test purchase that counts only during the review window ends with it.
-    .map((purchase) => ({ expiresAt: purchaseEnds({ ...purchase, ...account, openUntil }) }))
+    .map((purchase) => ({ environment: purchase.environment, expiresAt: purchaseEnds({ ...purchase, ...account, openUntil }) }))
     .filter((purchase) => purchase.expiresAt === null || purchase.expiresAt > now);
+
+  // Pro given by hand is real; a free test purchase must not replace it with
+  // something that runs out. (A purchase that was paid for may.)
+  const hasManualPro =
+    user.planSource === "manual" && user.plan === "pro" && (user.planExpiresAt === null || user.planExpiresAt > now);
+  if (hasManualPro && account.isProductionServer && active.every((purchase) => purchase.environment !== "Production")) return;
 
   if (active.length > 0) {
     // Lifetime (no expiry) beats any dated subscription; otherwise the latest end date.
@@ -232,6 +254,25 @@ export async function refreshPlanFromPurchases(userId: string, now: Date = new D
       data: { plan: "free", planSource: "none", planExpiresAt: null },
     });
   }
+}
+
+/**
+ * Work the plan out again for everyone who has made a test purchase.
+ *
+ * Run when the server starts (src/instrumentation.ts). Changing the review
+ * window needs a restart, so this is what makes closing it early take effect
+ * at once, for people who never open the app again too.
+ *
+ * @returns how many accounts were looked at
+ */
+export async function refreshTestPurchasePlans(): Promise<number> {
+  const buyers = await prisma.storePurchase.findMany({
+    where: { environment: "Sandbox" },
+    select: { userId: true },
+    distinct: ["userId"],
+  });
+  for (const { userId } of buyers) await refreshPlanFromPurchases(userId);
+  return buyers.length;
 }
 
 /**

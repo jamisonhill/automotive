@@ -9,7 +9,7 @@ const END = new Date("2027-01-25T00:00:00Z");
 
 test("the window is closed unless it holds a near, future, exact date", () => {
   for (const setting of [undefined, "", "  ", "true", "1", "2027-01-25", "2027-01-25T00:00:00", "January 25, 2027",
-    "2027-13-45T00:00:00Z", "2027-01-05T12:00:00Z", "2026-12-01T00:00:00Z", "2072-01-25T00:00:00Z", "2027-02-20T00:00:00Z"]) {
+    "2027-13-45T00:00:00Z", "2027-01-05T12:00:00Z", "2026-12-01T00:00:00Z", "2072-01-25T00:00:00Z", "2027-02-20T00:00:00Z", "2027-02-30T00:00:00Z"]) {
     assert.equal(parseSandboxWindow(setting, NOW), null, String(setting));
   }
   assert.deepEqual(parseSandboxWindow(" 2027-01-25T00:00:00Z ", NOW), END);
