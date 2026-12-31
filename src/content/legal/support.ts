@@ -24,10 +24,10 @@ On the sign-in screen, choose **Forgot Password** and enter your email address. 
 Domelight Pro is bought in the iPhone app and billed by Apple.
 
 - **Cancel a subscription:** in the app, open Settings, then Plan, then Manage Subscription. You can also cancel in your iPhone's Settings under your name, then Subscriptions.
-- **Restore a purchase:** in the app, open Settings, then Plan, then Restore Purchases.
+- **Restore a purchase:** in the app, open Settings, then See Domelight Pro, then Restore Purchases.
 - **Refunds** are handled by Apple, at reportaproblem.apple.com.
 
-If Pro ends, nothing is locked or deleted. Your vehicles and history stay, and logging, reminders and exporting stay free.
+If Pro ends, your records stay yours. Every vehicle and its history is still there, and logging, reminders and exporting stay free.
 
 ## Sharing with your household
 

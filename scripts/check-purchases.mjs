@@ -195,8 +195,11 @@ console.log("\nVerifier");
 // it can be tested here for "production" without running a production server.
 console.log("\nEnvironment rule");
 {
-  const allowed = (environment, isProductionServer, isReviewAccount) =>
-    environmentMayGrantPro({ environment, isProductionServer, isReviewAccount });
+  const allowed = (environment, isProductionServer, isReviewAccount, sandboxOpenUntil = null) =>
+    environmentMayGrantPro({ environment, isProductionServer, isReviewAccount, sandboxOpenUntil });
+  const soon = new Date(Date.now() + 86_400_000);
+  check("review window open: a Sandbox receipt grants Pro to an ordinary account", allowed("Sandbox", true, false, soon) === true);
+  check("review window open: an Xcode receipt is still refused in production", allowed("Xcode", true, false, soon) === false);
   check("production server: a Production receipt grants Pro", allowed("Production", true, false) === true);
   check("production server: a Sandbox receipt does NOT grant Pro to an ordinary account", allowed("Sandbox", true, false) === false);
   check("production server: a Sandbox receipt grants Pro to an App Review account", allowed("Sandbox", true, true) === true);

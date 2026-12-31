@@ -71,7 +71,8 @@ export interface StoreTransaction {
  *   - Production receipts: always fine.
  *   - Sandbox receipts: fine on a development server. On the PRODUCTION server
  *     only for accounts flagged `isReviewAccount` (the App Review demo login,
- *     which must be able to "buy" during review). Everyone else would be
+ *     which must be able to "buy" during review), or for everyone while the
+ *     review window is open (sandbox-window.ts). Otherwise people would be
  *     getting Pro for free.
  *   - Xcode receipts: never on the production server.
  *   - Anything else (a value Apple adds later): refused until we decide.
@@ -87,12 +88,14 @@ export function environmentMayGrantPro(input: {
   isProductionServer: boolean;
   /** User.isReviewAccount for the signed-in account. */
   isReviewAccount: boolean;
+  /** When the review window closes; null when it isn't open (sandbox-window.ts). */
+  sandboxOpenUntil: Date | null;
 }): boolean {
   switch (input.environment) {
     case "Production":
       return true;
     case "Sandbox":
-      return !input.isProductionServer || input.isReviewAccount;
+      return !input.isProductionServer || input.isReviewAccount || input.sandboxOpenUntil !== null;
     case "Xcode":
       return !input.isProductionServer;
     default:

@@ -92,18 +92,18 @@ describe("item 6: per-occurrence dedupe keys and roll-ups", () => {
     const three = [
       occurrence("r1", "Oil change", "overdue", "overdue by 1,200 mi"),
       occurrence("r2", "Tire rotation", "due_soon", "in 300 mi"),
-      occurrence("r3", "State inspection", "due_soon", "in 12 d"),
+      occurrence("r3", "State inspection", "due_soon", "in 12 days"),
     ];
     assert.deepEqual(buildRollup("Civic", three), {
       kind: "reminder_overdue",
       title: "Civic: 3 services overdue",
-      body: "• Oil change (overdue by 1,200 mi)\n• Tire rotation (in 300 mi)\n• State inspection (in 12 d)",
+      body: "• Oil change (overdue by 1,200 mi)\n• Tire rotation (in 300 mi)\n• State inspection (in 12 days)",
     });
     // Later a fourth comes due: only that one is new, so only it is listed.
-    assert.deepEqual(buildRollup("Civic", [occurrence("r4", "Wiper blades", "due_soon", "in 20 d")]), {
+    assert.deepEqual(buildRollup("Civic", [occurrence("r4", "Wiper blades", "due_soon", "in 20 days")]), {
       kind: "reminder_due",
       title: "Civic: Wiper blades is due soon",
-      body: "• Wiper blades (in 20 d)",
+      body: "• Wiper blades (in 20 days)",
     });
     // Nothing new -> no notification at all.
     assert.equal(buildRollup("Civic", []), null);

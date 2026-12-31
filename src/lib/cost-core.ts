@@ -116,8 +116,31 @@ export interface CostSummary {
 
 const cents = (value: number) => Math.round(value * 100) / 100;
 
-/** Put the four kinds of cost together, with cost per mile when miles are known. */
-export function costSummary(parts: { fuel: number; service: number; def: number; other: number; miles: number | null }): CostSummary {
+/**
+ * Put the four kinds of cost together, with cost per mile when miles are known.
+ *
+ * Cost per mile is the fuel figure from measured trips (full tank to full
+ * tank) plus everything else spread over the miles driven. Fuel isn't spread
+ * over all the miles, because fill-ups that were never logged would make it
+ * look cheaper than it is, and the total would come out below fuel alone. The
+ * website's analytics page (src/lib/analytics.ts) adds it up the same way.
+ *
+ * `fuelPerMile` is null until a trip has been measured; the fuel is then
+ * spread over the miles like the rest, which is the best that can be said.
+ */
+export function costSummary(parts: {
+  fuel: number;
+  service: number;
+  def: number;
+  other: number;
+  miles: number | null;
+  fuelPerMile?: number | null;
+}): CostSummary {
+  const rest = parts.service + parts.def + parts.other;
+  const hasMiles = parts.miles != null && parts.miles > 0;
+  const fuelPerMile = parts.fuelPerMile ?? (hasMiles ? parts.fuel / parts.miles! : null);
+  // With other costs but no miles to spread them over, there is no honest total.
+  const perMile = fuelPerMile == null || (rest > 0 && !hasMiles) ? null : fuelPerMile + (hasMiles ? rest / parts.miles! : 0);
   const total = parts.fuel + parts.service + parts.def + parts.other;
   return {
     fuel: cents(parts.fuel),
@@ -126,7 +149,7 @@ export function costSummary(parts: { fuel: number; service: number; def: number;
     other: cents(parts.other),
     total: cents(total),
     miles: parts.miles,
-    perMile: parts.miles != null && parts.miles > 0 ? Math.round((total / parts.miles) * 1000) / 1000 : null,
+    perMile: perMile != null ? Math.round(perMile * 1000) / 1000 : null,
   };
 }
 

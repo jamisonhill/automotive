@@ -2,6 +2,7 @@ import { resolveVehicleAccess, roleAtLeast } from "@/lib/access";
 import { apiAuth } from "@/lib/api-auth";
 import { fuelCreateBodySchema, parseJsonBody } from "@/lib/api-validators";
 import { prisma } from "@/lib/db";
+import { fuelSummary } from "@/lib/fuel-core";
 import {
   findDuplicateFuelEntry,
   isUniqueViolation,
@@ -68,7 +69,7 @@ export async function POST(
     });
     if (!existing) return null;
     await repairFuelEntry(vehicleId, existing.id);
-    return Response.json({ ok: true, id: existing.id, deduped: true });
+    return Response.json({ ok: true, id: existing.id, deduped: true, ...(await economyAfter(vehicleId, existing.id)) });
   };
   const earlier = await alreadySaved();
   if (earlier) return earlier;
@@ -98,7 +99,7 @@ export async function POST(
       where: { id },
       data: { createdByUserId: auth.userId, ...(state && access.vehicle.isWorkVehicle ? { state } : {}) },
     });
-    return Response.json({ ok: true, id, deduped: false });
+    return Response.json({ ok: true, id, deduped: false, ...(await economyAfter(vehicleId, id)) });
   } catch (error) {
     // Two requests with the same clientId raced and the other one won: the
     // database's unique rule rejected ours. Return the winner.
@@ -107,5 +108,29 @@ export async function POST(
       if (winner) return winner;
     }
     throw error;
+  }
+}
+
+/**
+ * What this fill-up says about fuel economy, for the app's "Fill-Up Saved"
+ * line: `mpg` is this tank's (null until two full tanks measure one) and
+ * `averageMpg` the vehicle's over all its measured tanks. Added 2026-12-31.
+ */
+async function economyAfter(vehicleId: string, entryId: string): Promise<{ mpg: number | null; averageMpg: number | null }> {
+  try {
+    const rows = await prisma.fuelEntry.findMany({
+      where: { vehicleId },
+      orderBy: [{ filledAt: "asc" }, { createdAt: "asc" }],
+      select: { id: true, tripMpg: true, filledAt: true, odometer: true, gallons: true, totalCost: true, partialFill: true, missedFill: true },
+    });
+    const mpg = rows.find((row) => row.id === entryId)?.tripMpg ?? null;
+    const average = fuelSummary(rows).avgMpg;
+    const oneDecimal = (value: number | null) => (value === null ? null : Math.round(value * 10) / 10);
+    return { mpg: oneDecimal(mpg), averageMpg: oneDecimal(average) };
+  } catch (error) {
+    // Could go wrong: the database was busy. The fill-up is saved, and this is
+    // only a nicety, so never turn a save that worked into an error.
+    console.error("[fuel] couldn't work out the economy line:", error);
+    return { mpg: null, averageMpg: null };
   }
 }

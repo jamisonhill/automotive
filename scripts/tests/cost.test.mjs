@@ -108,3 +108,13 @@ test("a cost dated decades back is counted at once, not month by month", () => {
   assert.equal(expenseTotal(old, {}, NOW), 5000 * 444);
   assert.ok(performance.now() - started < 500, "5,000 old monthly costs should add up in well under half a second");
 });
+
+test("cost per mile is never below the measured fuel figure", () => {
+  // 1,000 miles driven but only one 300-mile trip was logged in full: $36 of fuel, 12 cents a mile.
+  const summary = costSummary({ fuel: 36, service: 50, def: 0, other: 0, miles: 1000, fuelPerMile: 0.12 });
+  assert.equal(summary.perMile, 0.17); // 12 cents of fuel + 5 cents of service
+  // Fuel only: the total is the fuel figure.
+  assert.equal(costSummary({ fuel: 36, service: 0, def: 0, other: 0, miles: 1000, fuelPerMile: 0.12 }).perMile, 0.12);
+  // Other costs with no miles to spread them over: no figure, rather than a wrong one.
+  assert.equal(costSummary({ fuel: 36, service: 50, def: 0, other: 0, miles: null, fuelPerMile: 0.12 }).perMile, null);
+});

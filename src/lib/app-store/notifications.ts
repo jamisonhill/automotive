@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { environmentMayGrantPro, type StoreNotification, type StoreTransaction } from "./jws";
 import type { NotificationAction } from "./notification-types";
 import { recordTransactions, refreshPlanFromPurchases } from "./purchases";
+import { sandboxOpenUntil } from "./sandbox-window";
 
 /**
  * Acts on a verified App Store Server Notification.
@@ -72,12 +73,14 @@ export async function applyNotification(input: {
   }
 
   // The Sandbox rule, same as the sync route: on the production server, play-
-  // money purchases count only for the App Review account.
+  // money purchases count only for the App Review account, or for everyone
+  // while the review window is open.
   if (
     !environmentMayGrantPro({
       environment: transaction.environment,
       isProductionServer,
       isReviewAccount: purchase.user.isReviewAccount,
+      sandboxOpenUntil: sandboxOpenUntil(),
     })
   ) {
     return { outcome: "ignored", detail: `${transaction.environment} is not allowed on this server for this account` };

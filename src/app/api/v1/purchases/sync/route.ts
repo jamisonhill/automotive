@@ -9,7 +9,8 @@ import {
   type StoreTransaction,
 } from "@/lib/app-store/jws";
 import { APP_BUNDLE_ID } from "@/lib/app-store/products";
-import { recordTransactions } from "@/lib/app-store/purchases";
+import { recordTransactions, refreshPlanFromPurchases } from "@/lib/app-store/purchases";
+import { sandboxOpenUntil } from "@/lib/app-store/sandbox-window";
 import { prisma } from "@/lib/db";
 import { getEffectivePlan } from "@/lib/entitlements";
 import { rateLimit } from "@/lib/rate-limit";
@@ -28,7 +29,8 @@ import { rateLimit } from "@/lib/rate-limit";
  *
  * On the production server, receipts from Apple's Sandbox (TestFlight, App
  * Review, sandbox Apple IDs — purchases that cost nothing) are refused unless
- * the account is flagged isReviewAccount. They count in `rejected`, and if
+ * the account is flagged isReviewAccount or the review window is open
+ * (src/lib/app-store/sandbox-window.ts). They count in `rejected`, and if
  * nothing else in the request was usable the answer is the same 400
  * `verification_failed` as for a receipt Apple didn't sign.
  */
@@ -75,6 +77,7 @@ export async function POST(req: Request): Promise<Response> {
     select: { isReviewAccount: true },
   });
   const isReviewAccount = account?.isReviewAccount ?? false;
+  const openUntil = sandboxOpenUntil();
 
   const verified: StoreTransaction[] = [];
   let rejected = 0;
@@ -95,6 +98,7 @@ export async function POST(req: Request): Promise<Response> {
           environment: transaction.environment,
           isProductionServer,
           isReviewAccount,
+          sandboxOpenUntil: openUntil,
         })
       ) {
         rejected += 1;
@@ -118,6 +122,8 @@ export async function POST(req: Request): Promise<Response> {
     // Every receipt was a free test purchase: say that, instead of leaving a
     // tester to wonder why the plan they "bought" never appeared.
     if (testPurchasesRefused === rejected) {
+      // If the review window was closed early, this is where Pro it gave ends.
+      await refreshPlanFromPurchases(auth.userId);
       return Response.json(
         {
           ok: false,
@@ -134,7 +140,7 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const result = await recordTransactions(auth.userId, verified);
+  const result = await recordTransactions(auth.userId, verified, { mayMoveTestPurchases: true });
 
   const user = await prisma.user.findUnique({
     where: { id: auth.userId },

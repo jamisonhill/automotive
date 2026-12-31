@@ -30,14 +30,14 @@ Domelight is a vehicle record-keeping app for iPhone, with a website at domeligh
 ## What we collect
 
 - **Account:** your email address and a securely hashed password. We never store your password in readable form.
-- **What you enter:** your vehicles, fuel fill-ups, service records, odometer readings, tire and condition details, reminders, issues, and any notes you add.
+- **What you enter:** your vehicles (including a VIN or license plate, if you add one), fuel fill-ups, service records, odometer and engine hour readings, tire and condition details, reminders, issues, other costs you record (such as insurance, loan payments, registration or tolls), and any notes you add.
 - **Work vehicles:** if you mark a vehicle as used for work, the details you add about it (such as a unit number or DOT number), the trips you log (dates, places, purpose, miles, and any load, customer or revenue you record), and the state where fuel was bought.
 - **Photos:** vehicle, receipt and fuel-pump photos you choose to add or scan.
 - **Documents:** files you choose to keep with a vehicle, such as warranty papers, receipts and manuals. Only you can see a vehicle's documents, even when the vehicle is shared with your household.
 - **Settings:** your choices about notifications and AI scanning, and when you made them.
 - **Notifications:** reminder notifications on your iPhone are scheduled by the app on the device itself. We don't collect a notification token.
 - **Appearance:** the colors and background you choose are kept on your iPhone. A photo you pick as a background stays on the iPhone and is never sent to us.
-- **Purchases:** if you buy Domelight Pro, a record of the purchase from Apple: its transaction identifier, which plan it is, and the dates it was bought, renews, ends or was refunded. Apple handles payment; we never receive or store your card details.
+- **Purchases:** if you buy a Domelight plan, a record of the purchase from Apple: its transaction identifier, which plan it is, and the dates it was bought, renews, ends or was refunded. Apple handles payment; we never receive or store your card details.
 - **Technical logs:** basic records of requests to our servers, such as IP address, time and the page or action requested. We use them to keep the service secure and working. When you ask for a password reset, we keep the IP address and browser details of that request with it for a short time, for security.
 - **Support:** if you write to us for help, your message and your email address.
 - **Feedback:** if you use Send Feedback, your message, the app version, and the kind of device you're using (your iPhone model and iOS version, or your browser and operating system). We don't attach your name, email address or account.
@@ -48,7 +48,7 @@ To provide the service: to store and show your records, work out fuel economy an
 
 ## Sharing with a household
 
-If you invite people to a household, they can see the vehicles and history you share with them, and depending on the role you give them they can add or change records. Nobody else using Domelight can see your data.
+If you invite people to a household, they can see the vehicles and history you share with them, and depending on the role you give them they can add or change records. The people in your household also see your email address, so they know whose vehicles are whose. Nobody else using Domelight can see your data.
 
 When you create or join a household, you choose which of your vehicles to share with it. Everyone in the household can see those vehicles and their history; the rest stay private. You can stop sharing a vehicle at any time, and all of yours stop being shared when you leave. Records and photos you add to a vehicle that someone else shares with you belong to that vehicle, and stay with it if you later delete your account.
 

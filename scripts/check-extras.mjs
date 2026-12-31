@@ -139,8 +139,10 @@ async function main() {
   database.prepare("UPDATE OdometerReading SET miles = 21000, recordedAt = ? WHERE vehicleId = ?").run(Date.now() - 300 * 86_400_000, van);
   await call("POST", `/api/v1/vehicles/${van}/odometer`, { token: owner.token, body: { miles: 30000 } });
   const fill = (n, odometer, cost) => call("POST", `/api/v1/vehicles/${van}/fuel`, { token: owner.token, body: { filledAt: day(n), odometer, gallons: 20, totalCost: cost, partialFill: false, missedFill: false, clientId: `f${n}` } });
-  await fill(200, 24000, 700);
-  await fill(100, 27000, 500);
+  const firstFill = await fill(200, 24000, 700);
+  check("the first tank can't measure an mpg, and says so", firstFill.body.mpg === null && firstFill.body.averageMpg === null, show(firstFill));
+  const secondFill = await fill(100, 27000, 500);
+  check("saving the second answers with its mpg and the average", secondFill.body.mpg === 150 && secondFill.body.averageMpg === 150, show(secondFill));
   await call("POST", `/api/v1/vehicles/${van}/service`, { token: owner.token, body: { serviceType: "brake_pads", performedAt: day(150), odometer: 25500, diy: false, partsCost: 250, laborCost: 200 } });
   const costs = `/api/v1/vehicles/${van}/expenses`;
   result = await call("POST", costs, { token: owner.token, body: { category: "registration", amount: 126, incurredAt: day(120), label: "Tags" } });
@@ -155,7 +157,8 @@ async function main() {
   check("the list is newest first and hides who added each", result.body.expenses.length === 2 && result.body.expenses[0].id === insurance && !("createdByUserId" in result.body.expenses[0]), show(result));
   let insight = (await call("GET", "/api/v1/insights", { token: owner.token })).body.insights.find((v) => v.id === van);
   // $1,200 fuel + $450 service + $0 DEF + $126 + 3 x $400 other = $2,976 over 9,000 miles.
-  check("total cost and cost per mile match the hand-worked figures", insight?.cost?.allTime.fuel === 1200 && insight.cost.allTime.service === 450 && insight.cost.allTime.other === 1326 && insight.cost.allTime.total === 2976 && insight.cost.allTime.miles === 9000 && insight.cost.allTime.perMile === 0.331, JSON.stringify(insight?.cost));
+  // Per mile: the one measured tank ($500 over 3,000 miles, 16.7 cents) plus the other $1,776 over 9,000 (19.7 cents).
+  check("total cost and cost per mile match the hand-worked figures", insight?.cost?.allTime.fuel === 1200 && insight.cost.allTime.service === 450 && insight.cost.allTime.other === 1326 && insight.cost.allTime.total === 2976 && insight.cost.allTime.miles === 9000 && insight.cost.allTime.perMile === 0.364, JSON.stringify(insight?.cost));
   check("the fuel-only figures older builds read are unchanged", insight.totalSpent === 1200 && "costPerMile" in insight && "allTime" in insight);
   result = await call("PATCH", `${costs}/${insurance}`, { token: owner.token, body: { category: "insurance", amount: 400, incurredAt: day(75), repeatsMonthly: true, endedAt: day(40) } });
   insight = (await call("GET", "/api/v1/insights", { token: owner.token })).body.insights.find((v) => v.id === van);

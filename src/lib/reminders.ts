@@ -520,8 +520,24 @@ function withThousands(value: number): string {
 }
 
 /**
+ * A number of days in the words a person would use: "1 day", "14 days",
+ * "3 months", "1 year", "2 years". Days up to two months, where the exact
+ * number is useful for planning; rounded to months, then to years, beyond
+ * that, where "in 365 d" only made people do arithmetic.
+ */
+export function daysInWords(days: number): string {
+  const count = Math.abs(days);
+  const plural = (value: number, unit: string) => `${value.toLocaleString("en-US")} ${unit}${value === 1 ? "" : "s"}`;
+  if (count < 60) return plural(count, "day");
+  const months = Math.round(count / 30.44); // the average month
+  if (months < 12) return plural(months, "month");
+  if (months < 24) return months === 12 ? "1 year" : plural(months, "month");
+  return plural(Math.round(count / 365.25), "year");
+}
+
+/**
  * Human-friendly one-liner for a reminder, e.g. "in 320 mi",
- * "overdue by 1,200 mi", "overdue by 14 d", or "due now" when exactly zero
+ * "overdue by 1,200 mi", "overdue by 14 days", or "due now" when exactly zero
  * is left. Built from the remainders computeReminderStatus() returns and
  * describes the SAME dimension as `trigger`, so the text and the numbers the
  * API sends can never point at different things.
@@ -551,9 +567,9 @@ export function reminderDetail(
     return `in ${withThousands(milesRemaining)} mi`;
   }
   if (trigger === "date" && daysRemaining != null) {
-    if (daysRemaining < 0) return `overdue by ${withThousands(daysRemaining)} d`;
+    if (daysRemaining < 0) return `overdue by ${daysInWords(daysRemaining)}`;
     if (daysRemaining === 0) return "due now";
-    return `in ${withThousands(daysRemaining)} d`;
+    return `in ${daysInWords(daysRemaining)}`;
   }
   if (noDataReason === "odometer_stale" || noDataReason === "odometer_unknown") {
     return "update odometer";

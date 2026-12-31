@@ -203,8 +203,16 @@ describe("item 5: detail text and structured fields", () => {
     assert.equal(reminderDetail(-1200, null), "overdue by 1,200 mi");
     assert.equal(reminderDetail(12500, null), "in 12,500 mi");
     assert.equal(reminderDetail(320, null), "in 320 mi");
-    assert.equal(reminderDetail(null, -1100), "overdue by 1,100 d");
-    assert.equal(reminderDetail(null, 14), "in 14 d");
+    assert.equal(reminderDetail(null, -1100), "overdue by 3 years");
+    // Days up to two months, then months, then years.
+    assert.equal(reminderDetail(null, 1), "in 1 day");
+    assert.equal(reminderDetail(null, 59), "in 59 days");
+    assert.equal(reminderDetail(null, 91), "in 3 months");
+    assert.equal(reminderDetail(null, 365), "in 1 year");
+    assert.equal(reminderDetail(null, 366), "in 1 year");
+    assert.equal(reminderDetail(null, 425), "in 14 months");
+    assert.equal(reminderDetail(null, 730), "in 2 years");
+    assert.equal(reminderDetail(null, 14), "in 14 days");
   });
 
   test("exactly zero reads 'due now', not 'in 0 mi'", () => {
@@ -219,13 +227,13 @@ describe("item 5: detail text and structured fields", () => {
   test("the text describes the dimension that triggered the status", () => {
     // Date overdue, miles fine -> talk about the date.
     assert.equal(pickTrigger(3000, -14), "date");
-    assert.equal(reminderDetail(3000, -14), "overdue by 14 d");
+    assert.equal(reminderDetail(3000, -14), "overdue by 14 days");
     // Miles overdue, date fine -> miles.
     assert.equal(pickTrigger(-1200, 60), "miles");
     // Date inside its 30-day window, miles outside its 500-mile window. The
     // old "30 mi per day" comparison alone would have said miles (600 < 900).
     assert.equal(pickTrigger(600, 30), "date");
-    assert.equal(reminderDetail(600, 30), "in 30 d");
+    assert.equal(reminderDetail(600, 30), "in 30 days");
     // Miles inside its window, date outside.
     assert.equal(pickTrigger(400, 45), "miles");
     // Both fine: whichever runs out first at ~30 mi/day (3,000 mi ~ 100 days).

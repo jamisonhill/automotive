@@ -119,7 +119,7 @@ export async function GET(): Promise<Response> {
     const last12Months = { ...period(fuelSummary(fuel, { from: since })), since: since.toISOString() };
 
     // Everything the vehicle cost in a period, and per mile driven in it.
-    const cost = (from?: Date) => {
+    const cost = (fuelPerMile: number | null, from?: Date) => {
       const inside = (date: Date) => !from || date.getTime() >= from.getTime();
       return costSummary({
         fuel: fuel.filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
@@ -127,6 +127,7 @@ export async function GET(): Promise<Response> {
         def: (piles.def.get(v.id) ?? []).filter((row) => inside(row.filledAt)).reduce((sum, row) => sum + (row.totalCost ?? 0), 0),
         other: expenseTotal((piles.expenses.get(v.id) ?? []), { from, to: now }, now),
         miles: milesDriven((piles.readings.get(v.id) ?? []), { from, to: now }),
+        fuelPerMile,
       });
     };
 
@@ -136,7 +137,7 @@ export async function GET(): Promise<Response> {
       // Total cost of running it (fuel, service, DEF and other costs) and the
       // cost of each mile driven. `perMile` is null until the odometer shows
       // miles in the period. Added 2026-12-30.
-      cost: { allTime: cost(), last12Months: cost(since) },
+      cost: { allTime: cost(allTime.costPerMile), last12Months: cost(last12Months.costPerMile, since) },
       // Legacy flat fields = all-time.
       avgMpg: allTime.avgMpg,
       totalSpent: allTime.totalSpent,

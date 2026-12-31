@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 
 import { environmentMayGrantPro, type StoreTransaction } from "./jws";
 import { FLEET_SIZES, STORE_PRODUCTS } from "./products";
+import { mayMovePurchase, purchaseEnds, sandboxOpenUntil } from "./sandbox-window";
 
 /**
  * Records verified App Store purchases and works out the plan they give.
@@ -31,6 +32,12 @@ export interface RecordOptions {
    * recorded refund can only be replaced by a purchase made after the refund.
    */
   refundReversedAt?: Date;
+  /**
+   * Set by the app's sync only: the signed-in person is holding this purchase
+   * right now, so during the review window a free test purchase may move to
+   * them from another account. Apple's notifications never set it.
+   */
+  mayMoveTestPurchases?: boolean;
 }
 
 /** Save what these verified transactions say, then refresh the person's plan. */
@@ -65,8 +72,25 @@ export async function recordTransactions(
 
     const existing = await prisma.storePurchase.findUnique({
       where: { originalTransactionId: transaction.originalTransactionId },
-      select: { id: true, userId: true, purchasedAt: true },
+      select: { id: true, userId: true, purchasedAt: true, environment: true },
     });
+
+    // During the review window, a test purchase follows the person using it.
+    if (
+      existing &&
+      existing.userId !== userId &&
+      options.mayMoveTestPurchases &&
+      mayMovePurchase({ recorded: existing.environment, receipt: transaction.environment, openUntil: sandboxOpenUntil() })
+    ) {
+      const previousOwner = existing.userId;
+      // The old owner is in the WHERE, so two syncs at once can't both move it.
+      const moved = await prisma.storePurchase.updateMany({ where: { id: existing.id, userId: previousOwner }, data: { userId } });
+      if (moved.count === 1) {
+        existing.userId = userId;
+        // The account it left no longer has it.
+        await refreshPlanFromPurchases(previousOwner);
+      }
+    }
 
     // The purchase is already attached to someone else's account. One Apple
     // purchase unlocks one Domelight account; leave the original owner alone.
@@ -177,16 +201,16 @@ export async function refreshPlanFromPurchases(userId: string, now: Date = new D
   // refuses such receipts before they are stored): a Sandbox or Xcode row
   // that is in the table anyway — recorded before the rule existed, say —
   // does not count toward Pro on the production server.
-  const isProductionServer = process.env.NODE_ENV === "production";
-  const active = purchases.filter(
-    (purchase) =>
-      (purchase.expiresAt === null || purchase.expiresAt > now) &&
-      environmentMayGrantPro({
-        environment: purchase.environment,
-        isProductionServer,
-        isReviewAccount: user.isReviewAccount,
-      }),
-  );
+  const account = {
+    isProductionServer: process.env.NODE_ENV === "production",
+    isReviewAccount: user.isReviewAccount,
+  };
+  const openUntil = sandboxOpenUntil(now);
+  const active = purchases
+    .filter((purchase) => environmentMayGrantPro({ environment: purchase.environment, ...account, sandboxOpenUntil: openUntil }))
+    // A test purchase that counts only during the review window ends with it.
+    .map((purchase) => ({ expiresAt: purchaseEnds({ ...purchase, ...account, openUntil }) }))
+    .filter((purchase) => purchase.expiresAt === null || purchase.expiresAt > now);
 
   if (active.length > 0) {
     // Lifetime (no expiry) beats any dated subscription; otherwise the latest end date.
@@ -216,7 +240,7 @@ export async function refreshPlanFromPurchases(userId: string, now: Date = new D
  * right the moment a subscription lapses or is refunded.
  *
  * The same Sandbox rule as for Pro applies: on the production server a test
- * purchase counts only for a review account.
+ * purchase counts only for a review account or during the review window.
  */
 export async function activeFleetSize(
   userId: string,
@@ -234,7 +258,7 @@ export async function activeFleetSize(
     .filter(
       (purchase) =>
         (purchase.expiresAt === null || purchase.expiresAt > now) &&
-        environmentMayGrantPro({ environment: purchase.environment, isProductionServer, isReviewAccount: user?.isReviewAccount ?? false }),
+        environmentMayGrantPro({ environment: purchase.environment, isProductionServer, isReviewAccount: user?.isReviewAccount ?? false, sandboxOpenUntil: sandboxOpenUntil(now) }),
     )
     .map((purchase) => FLEET_SIZES[purchase.productId] ?? 0);
   return Math.max(0, ...sizes);
